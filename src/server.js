@@ -99,7 +99,7 @@ function startMcp(c) {
     child.stderr.on("data", (b) => {
         const s = b.toString();
         tail = (tail + s).slice(-2000);
-        if (/listening on/i.test(s)) rt.ready = true;
+        if (/listening on|MCP server ready|HTTP server started/i.test(s)) { rt.ready = true; rt.lastError = null; }
         if (/error|fail|đang được dùng|another session/i.test(s)) rt.lastError = s.trim().slice(-300);
     });
     child.on("error", (e) => (rt.lastError = `Không chạy được ${BIN}: ${e.message}`));
@@ -353,9 +353,11 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.1.0",
+        version: "1.1.1",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
+        // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
+        mcp: conns.map((c) => { const p = pub(c); return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null }; }),
         push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, error: states.find((x) => x.lastPushError)?.lastPushError || null }
             : { enabled: false, reason: !WEBHOOK_URL ? "thiếu FINE_WEBHOOK_URL" : "FINE_WEBHOOK_SECRET ngắn hơn 32 ký tự" },
     });
