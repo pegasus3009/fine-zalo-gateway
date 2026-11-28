@@ -13,6 +13,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import dns from "node:dns";
+
+dns.setDefaultResultOrder("ipv4first");
 
 const PORT = Number(process.env.PORT) || 8080;
 const SECRET = process.env.GATEWAY_SECRET || "";
@@ -355,7 +358,10 @@ async function pushTick(c) {
         st.lastPushError = null;
         if (typeof data.cursor === "number") st.since = data.cursor;
     } catch (e) {
-        st.lastPushError = e.message;
+        // "fetch failed" của Node giấu lý do thật trong e.cause (DNS, kết nối bị từ chối, TLS…).
+        const cause = e?.cause ? ` (${[e.cause.code, e.cause.message].filter(Boolean).join(": ")})` : "";
+        st.lastPushError = `${e.message}${cause}`.slice(0, 300);
+        if (!st.loggedAt || Date.now() - st.loggedAt > 60_000) { st.loggedAt = Date.now(); console.error(`[push ${c.id}] ${st.lastPushError}`); }
     } finally {
         st.busy = false;
     }
@@ -385,7 +391,7 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.1.2",
+        version: "1.1.3",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
