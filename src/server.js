@@ -101,6 +101,7 @@ function startMcp(c) {
         tail = (tail + s).slice(-2000);
         if (/listening on|MCP server ready|HTTP server started/i.test(s)) { rt.ready = true; rt.lastError = null; }
         if (/error|fail|đang được dùng|another session/i.test(s)) rt.lastError = s.trim().slice(-300);
+        if (/Not logged in/i.test(s) && !rt.diagnosing) diagnose(c, rt);
     });
     child.on("error", (e) => (rt.lastError = `Không chạy được ${BIN}: ${e.message}`));
     child.on("exit", (code) => {
@@ -115,6 +116,36 @@ function startMcp(c) {
         rt.timer = setTimeout(() => findConn(c.id) && startMcp(findConn(c.id)), wait);
     });
     procs.set(c.id, rt);
+}
+
+// javis-zalo nuốt lỗi đăng nhập lại; chạy thử để lấy lý do thật.
+let ZALO_ROOT = process.env.ZALO_ROOT || "";
+function zaloRoot() {
+    if (ZALO_ROOT) return ZALO_ROOT;
+    try {
+        const real = fs.realpathSync(process.env.ZALO_BIN_PATH || "/usr/local/bin/javis-zalo");
+        ZALO_ROOT = path.resolve(path.dirname(real), "..");
+    } catch { ZALO_ROOT = "/usr/local/lib/node_modules/javis-zalo"; }
+    return ZALO_ROOT;
+}
+function diagnose(c, rt) {
+    rt.diagnosing = true;
+    const child = spawn(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), "diagnose.mjs"), zaloRoot()], {
+        env: { ...process.env, HOME: c.home, USERPROFILE: c.home },
+        stdio: ["ignore", "pipe", "ignore"],
+    });
+    let out = "";
+    const t = setTimeout(() => child.kill("SIGKILL"), 30_000);
+    child.stdout.on("data", (b) => (out += b));
+    child.on("exit", () => {
+        clearTimeout(t);
+        try {
+            const r = JSON.parse(out.trim().split("\n").pop());
+            rt.diagnosis = r;
+            rt.lastError = r.ok ? "Đăng nhập lại thử thì được; MCP sẽ tự chạy lại." : `Chẩn đoán [${r.step}]: ${r.msg}`;
+        } catch { rt.lastError = (rt.lastError || "") + " | chẩn đoán không chạy được"; }
+        setTimeout(() => (rt.diagnosing = false), 10 * 60_000); // chẩn đoán tối đa 10 phút/lần
+    });
 }
 
 function stopMcp(id) {
@@ -222,8 +253,9 @@ function finishLogin(sess, ev) {
     Object.assign(sess, { state: "done", qr: "", connId: c.id });
     clearTimeout(sess.timer);
     // Đóng tiến trình login trước khi mở MCP, tránh 2 phiên cùng nick. MCP được bật trong handler 'exit'.
-    setTimeout(() => sess.child?.kill("SIGTERM"), 1500);
-    setTimeout(() => sess.child?.kill("SIGKILL"), 8000);
+    // Như Javis: để tiến trình login tự thoát (đã lưu credentials), quá 10s mới ép dừng.
+    setTimeout(() => sess.child?.exitCode === null && sess.child.kill("SIGTERM"), 10_000);
+    setTimeout(() => sess.child?.exitCode === null && sess.child.kill("SIGKILL"), 15_000);
 }
 
 setInterval(() => {
@@ -353,7 +385,7 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.1.1",
+        version: "1.1.2",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
