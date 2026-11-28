@@ -1,0 +1,410 @@
+// FINE Zalo Gateway — chạy javis-zalo (MCP Zalo cá nhân) trên VPS, điều khiển hoàn toàn qua HTTP
+// để FINE AI hiện QR, thêm/xoá tài khoản, đổi quyền ngay trên giao diện. Không cần gõ lệnh.
+//
+// Cách hoạt động (học theo Javis OS, server/zalo_login.py):
+//  - Đăng nhập: spawn `javis-zalo login --json` với HOME riêng cho mỗi tài khoản, bắt event {"event":"qr"}.
+//  - Thành công ({"event":"login_success", ownId, name}): lưu kết nối, chạy
+//    `javis-zalo mcp start --http <port> --auth <token>` (chỉ nghe 127.0.0.1 trong container).
+//  - Ra ngoài chỉ qua gateway: /api/* (khoá GATEWAY_SECRET, dành cho Edge Function của FINE)
+//    và /mcp/:id (token riêng từng kết nối, dành cho Claude/MCP client), có lọc tool theo mức quyền.
+
+import express from "express";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+
+const PORT = Number(process.env.PORT) || 8080;
+const SECRET = process.env.GATEWAY_SECRET || "";
+const DATA = process.env.DATA_DIR || "/data";
+const BIN = process.env.ZALO_BIN || "javis-zalo";
+const BASE_PORT = Number(process.env.MCP_BASE_PORT) || 39000;
+const MAX_ACCOUNTS = Number(process.env.MAX_ACCOUNTS) || 10;
+const LOGIN_TIMEOUT_MS = 180_000; // QR Zalo sống ngắn
+const STORE = path.join(DATA, "connections.json");
+const ACCOUNTS_DIR = path.join(DATA, "accounts");
+
+if (SECRET.length < 32) {
+    console.error("[gateway] Thiếu GATEWAY_SECRET (tối thiểu 32 ký tự). Dừng.");
+    process.exit(1);
+}
+fs.mkdirSync(ACCOUNTS_DIR, { recursive: true });
+
+// ---------- Phân quyền (giống Javis: Chỉ đọc / Ghi nháp / Toàn quyền) ----------
+// Danh sách trắng: tool mới chưa biết sẽ bị chặn ở mức read/draft cho an toàn.
+const READ_TOOLS = new Set([
+    "zalo_get_messages", "zalo_get_history", "zalo_search_history", "zalo_list_threads",
+    "zalo_search_threads", "zalo_view_media", "zalo_get_group_joins", "zalo_list_join_requests",
+    "zalo_get_labels",
+]);
+const DRAFT_TOOLS = new Set([...READ_TOOLS, "zalo_mark_read"]);
+const PERMISSIONS = ["read", "draft", "full"];
+const PERM_LABEL = { read: "Chỉ đọc", draft: "Ghi nháp", full: "Toàn quyền" };
+const DEFAULT_PERMISSION = PERMISSIONS.includes(process.env.DEFAULT_PERMISSION) ? process.env.DEFAULT_PERMISSION : "read";
+
+function toolAllowed(tool, perm) {
+    if (perm === "full") return true;
+    return (perm === "draft" ? DRAFT_TOOLS : READ_TOOLS).has(tool);
+}
+
+// ---------- Lưu trữ kết nối ----------
+let conns = [];
+try {
+    conns = JSON.parse(fs.readFileSync(STORE, "utf8"));
+} catch {
+    conns = [];
+}
+function save() {
+    const tmp = STORE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(conns, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, STORE);
+}
+const findConn = (id) => conns.find((c) => c.id === id);
+const pub = (c) => {
+    const rt = procs.get(c.id);
+    return {
+        id: c.id, label: c.label, owner: c.owner, ownId: c.ownId, name: c.name,
+        permission: c.permission, permissionLabel: PERM_LABEL[c.permission], createdAt: c.createdAt,
+        status: rt?.child ? (rt.ready ? "running" : "starting") : rt?.stopping ? "stopped" : rt ? "restarting" : "starting",
+        lastError: rt?.lastError || null,
+    };
+};
+function freePort() {
+    const used = new Set(conns.map((c) => c.port));
+    for (let p = BASE_PORT; p < BASE_PORT + 1000; p++) if (!used.has(p)) return p;
+    throw new Error("Hết cổng nội bộ");
+}
+
+// ---------- Tiến trình MCP cho từng tài khoản (tự khởi động lại khi chết) ----------
+const procs = new Map(); // id -> {child, ready, restarts, startedAt, lastError, stopping, timer}
+
+function startMcp(c) {
+    const rt = procs.get(c.id) || { restarts: 0 };
+    rt.stopping = false;
+    rt.ready = false;
+    rt.startedAt = Date.now();
+    const child = spawn(BIN, ["mcp", "start", "--http", String(c.port), "--auth", c.token], {
+        env: { ...process.env, HOME: c.home, USERPROFILE: c.home },
+        stdio: ["ignore", "ignore", "pipe"],
+    });
+    rt.child = child;
+    let tail = "";
+    child.stderr.on("data", (b) => {
+        const s = b.toString();
+        tail = (tail + s).slice(-2000);
+        if (/listening on/i.test(s)) rt.ready = true;
+        if (/error|fail|đang được dùng|another session/i.test(s)) rt.lastError = s.trim().slice(-300);
+    });
+    child.on("error", (e) => (rt.lastError = `Không chạy được ${BIN}: ${e.message}`));
+    child.on("exit", (code) => {
+        rt.child = null;
+        rt.ready = false;
+        if (rt.stopping) return;
+        if (Date.now() - rt.startedAt > 60_000) rt.restarts = 0;
+        rt.restarts += 1;
+        const wait = Math.min(60_000, 1000 * 2 ** Math.min(rt.restarts, 6));
+        rt.lastError = rt.lastError || `MCP thoát (mã ${code}). ${tail.trim().slice(-200)}`;
+        console.error(`[mcp ${c.id}] thoát mã ${code}, chạy lại sau ${wait / 1000}s`);
+        rt.timer = setTimeout(() => findConn(c.id) && startMcp(findConn(c.id)), wait);
+    });
+    procs.set(c.id, rt);
+}
+
+function stopMcp(id) {
+    const rt = procs.get(id);
+    if (!rt) return Promise.resolve();
+    rt.stopping = true;
+    clearTimeout(rt.timer);
+    const child = rt.child;
+    if (!child) return Promise.resolve();
+    return new Promise((resolve) => {
+        const t = setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 5000);
+        child.once("exit", () => { clearTimeout(t); resolve(); });
+        child.kill("SIGTERM");
+    });
+}
+
+// ---------- Đăng nhập bằng QR ----------
+const logins = new Map(); // sid -> {state, qr, error, child, home, label, owner, connId, ts}
+
+function readOwnIds(home) {
+    const ids = new Set();
+    const base = path.join(home, ".zalo-agent-cli");
+    try {
+        const data = JSON.parse(fs.readFileSync(path.join(base, "accounts.json"), "utf8"));
+        const rows = Array.isArray(data) ? data : data?.accounts || [];
+        for (const a of rows) if (a?.ownId) ids.add(String(a.ownId));
+    } catch {}
+    try {
+        for (const n of fs.readdirSync(path.join(base, "credentials")))
+            if (n.startsWith("cred_") && n.endsWith(".json")) ids.add(n.slice(5, -5));
+    } catch {}
+    return ids;
+}
+
+function startLogin({ label, owner }) {
+    const active = [...logins.values()].filter((s) => s.state === "starting" || s.state === "qr");
+    if (active.length >= 3) throw httpError(429, "Đang có quá nhiều lượt quét QR cùng lúc, thử lại sau.");
+    if (conns.length >= MAX_ACCOUNTS) throw httpError(409, `Đã đạt giới hạn ${MAX_ACCOUNTS} tài khoản.`);
+    const sid = crypto.randomUUID();
+    const id = "z_" + crypto.randomBytes(6).toString("hex");
+    const home = path.join(ACCOUNTS_DIR, id);
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const sess = { sid, id, state: "starting", qr: "", error: "", home, label: (label || "").slice(0, 60), owner: owner || null, ts: Date.now() };
+    const child = spawn(BIN, ["login", "--json"], {
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+        stdio: ["ignore", "pipe", "pipe"],
+    });
+    sess.child = child;
+    let buf = "";
+    child.stdout.on("data", (b) => {
+        buf += b.toString();
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line.startsWith("{")) continue;
+            let ev;
+            try { ev = JSON.parse(line); } catch { continue; }
+            const name = String(ev.event || "").toLowerCase();
+            if (name === "qr" && ev.dataUrl) Object.assign(sess, { state: "qr", qr: ev.dataUrl });
+            else if (name === "login_success" || (!name && ev.ownId)) finishLogin(sess, ev);
+            else if (name === "login_error" || name === "error")
+                fail(sess, ev.message || "Đăng nhập thất bại");
+        }
+    });
+    child.on("error", (e) => fail(sess, `Không chạy được ${BIN}: ${e.message}`));
+    child.on("exit", () => {
+        if (sess.state === "starting" || sess.state === "qr") fail(sess, "QR đã hết hạn hoặc đăng nhập bị huỷ. Bấm Kết nối để tạo mã mới.");
+        if (sess.state === "done" && sess.connId && findConn(sess.connId)) startMcp(findConn(sess.connId));
+    });
+    sess.timer = setTimeout(() => {
+        if (sess.state === "starting" || sess.state === "qr") {
+            fail(sess, "QR đã hết hạn (quá 3 phút).");
+        }
+    }, LOGIN_TIMEOUT_MS);
+    logins.set(sid, sess);
+    return sess;
+}
+
+function fail(sess, msg) {
+    if (sess.state === "done" || sess.state === "error") return;
+    Object.assign(sess, { state: "error", error: msg, qr: "" });
+    clearTimeout(sess.timer);
+    sess.child?.kill("SIGTERM");
+    fs.rmSync(sess.home, { recursive: true, force: true });
+}
+
+function finishLogin(sess, ev) {
+    const ownId = String(ev.ownId || "");
+    const ids = readOwnIds(sess.home);
+    if (ownId) ids.add(ownId);
+    const dup = conns.find((c) => c.ownId && ids.has(c.ownId));
+    if (dup) {
+        // Zalo chỉ giữ 1 kết nối Web mỗi nick: 2 kết nối cùng nick sẽ đá nhau, bot lỡ tin.
+        return fail(sess, `Nick Zalo vừa quét đã kết nối sẵn ở "${dup.label}". Muốn nối nick khác, mở app Zalo bằng nick đó rồi quét lại.`);
+    }
+    const c = {
+        id: sess.id, label: sess.label || ev.name || ownId || "Zalo", owner: sess.owner,
+        ownId, name: ev.name || "", home: sess.home, port: freePort(),
+        token: crypto.randomBytes(32).toString("base64url"), permission: DEFAULT_PERMISSION,
+        createdAt: new Date().toISOString(),
+    };
+    conns.push(c);
+    save();
+    Object.assign(sess, { state: "done", qr: "", connId: c.id });
+    clearTimeout(sess.timer);
+    // Đóng tiến trình login trước khi mở MCP, tránh 2 phiên cùng nick. MCP được bật trong handler 'exit'.
+    setTimeout(() => sess.child?.kill("SIGTERM"), 1500);
+    setTimeout(() => sess.child?.kill("SIGKILL"), 8000);
+}
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [sid, s] of logins) if (now - s.ts > 15 * 60_000) { fail(s, "hết hạn"); logins.delete(sid); }
+}, 60_000).unref();
+
+// ---------- Gọi MCP nội bộ (javis-zalo trả SSE, gateway đổi sang JSON) ----------
+async function mcpForward(c, message) {
+    const r = await fetch(`http://127.0.0.1:${c.port}/mcp`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${c.token}`,
+        },
+        body: JSON.stringify(message),
+        signal: AbortSignal.timeout(120_000),
+    });
+    if (r.status === 202) return null; // notification
+    const text = await r.text();
+    if (!r.ok && !text) throw new Error(`MCP HTTP ${r.status}`);
+    if ((r.headers.get("content-type") || "").includes("text/event-stream")) {
+        const out = [];
+        for (const block of text.split(/\r?\n\r?\n/)) {
+            const data = block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+            if (data) try { out.push(JSON.parse(data)); } catch {}
+        }
+        // Lấy đúng phản hồi có id của request
+        return out.find((m) => m.id !== undefined && m.id === message.id) || out[out.length - 1] || null;
+    }
+    return JSON.parse(text);
+}
+
+async function mcpHandle(c, message) {
+    if (message?.method === "tools/call") {
+        const tool = message.params?.name;
+        if (!toolAllowed(tool, c.permission)) {
+            return {
+                jsonrpc: "2.0", id: message.id,
+                result: {
+                    isError: true,
+                    content: [{ type: "text", text: `Tool ${tool} bị chặn: kết nối Zalo "${c.label}" đang ở mức ${PERM_LABEL[c.permission]}. Chủ tài khoản đổi quyền trong trang Kết nối của FINE AI.` }],
+                },
+            };
+        }
+    }
+    const res = await mcpForward(c, message);
+    if (res?.result?.tools && Array.isArray(res.result.tools))
+        res.result.tools = res.result.tools.filter((t) => toolAllowed(t.name, c.permission));
+    return res;
+}
+
+// ---------- HTTP ----------
+const app = express();
+app.disable("x-powered-by");
+app.use(express.json({ limit: "5mb" }));
+
+function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
+function safeEq(a, b) {
+    const x = Buffer.from(a || "", "utf8"), y = Buffer.from(b || "", "utf8");
+    return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+app.get("/health", (_req, res) => res.json({ ok: true, accounts: conns.length }));
+
+// --- API quản trị (chỉ Edge Function của FINE gọi, kèm GATEWAY_SECRET) ---
+const api = express.Router();
+api.use((req, _res, next) => {
+    const tok = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    if (!safeEq(tok, SECRET)) return next(httpError(401, "Unauthorized"));
+    next();
+});
+// owner: id người dùng FINE (Supabase user id). Edge Function luôn truyền; gateway lọc theo owner.
+const ownerOf = (req) => String(req.query.owner || req.body?.owner || "") || null;
+function connFor(req) {
+    const c = findConn(req.params.id);
+    const owner = ownerOf(req);
+    if (!c || (owner && c.owner !== owner)) throw httpError(404, "Không tìm thấy kết nối");
+    return c;
+}
+
+api.post("/logins", (req, res) => {
+    const s = startLogin({ label: req.body?.label, owner: ownerOf(req) });
+    res.status(201).json({ sid: s.sid, state: s.state });
+});
+api.get("/logins/:sid", (req, res) => {
+    const s = logins.get(req.params.sid);
+    if (!s || (ownerOf(req) && s.owner !== ownerOf(req))) throw httpError(404, "Phiên đăng nhập không tồn tại");
+    const c = s.connId && findConn(s.connId);
+    res.json({ state: s.state, qr: s.state === "qr" ? s.qr : "", error: s.error || null, connection: c ? pub(c) : null });
+});
+api.delete("/logins/:sid", (req, res) => {
+    const s = logins.get(req.params.sid);
+    if (s && (!ownerOf(req) || s.owner === ownerOf(req))) { fail(s, "Đã huỷ"); logins.delete(req.params.sid); }
+    res.json({ ok: true });
+});
+
+api.get("/connections", (req, res) => {
+    const owner = ownerOf(req);
+    res.json({ connections: conns.filter((c) => !owner || c.owner === owner).map(pub) });
+});
+api.patch("/connections/:id", (req, res) => {
+    const c = connFor(req);
+    if (req.body?.permission !== undefined) {
+        if (!PERMISSIONS.includes(req.body.permission)) throw httpError(400, "permission phải là read | draft | full");
+        c.permission = req.body.permission;
+    }
+    if (typeof req.body?.label === "string" && req.body.label.trim()) c.label = req.body.label.trim().slice(0, 60);
+    save();
+    res.json({ connection: pub(c) });
+});
+api.post("/connections/:id/restart", wrap(async (req, res) => {
+    const c = connFor(req);
+    await stopMcp(c.id);
+    startMcp(c);
+    res.json({ connection: pub(c) });
+}));
+api.delete("/connections/:id", wrap(async (req, res) => {
+    const c = connFor(req);
+    await stopMcp(c.id);
+    procs.delete(c.id);
+    conns = conns.filter((x) => x.id !== c.id);
+    save();
+    fs.rmSync(c.home, { recursive: true, force: true });
+    res.json({ ok: true });
+}));
+// Thông tin để thêm vào Claude làm custom connector (URL + token riêng của kết nối).
+api.get("/connections/:id/mcp-credentials", (req, res) => {
+    const c = connFor(req);
+    res.json({ path: `/mcp/${c.id}`, token: c.token });
+});
+api.post("/connections/:id/rotate-token", wrap(async (req, res) => {
+    const c = connFor(req);
+    c.token = crypto.randomBytes(32).toString("base64url");
+    save();
+    await stopMcp(c.id);
+    startMcp(c);
+    res.json({ path: `/mcp/${c.id}`, token: c.token });
+}));
+// Tiện cho Edge Function: không cần MCP client trong Deno.
+api.get("/connections/:id/tools", wrap(async (req, res) => {
+    const c = connFor(req);
+    const r = await mcpHandle(c, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+    res.json({ tools: r?.result?.tools || [], error: r?.error || null });
+}));
+api.post("/connections/:id/call", wrap(async (req, res) => {
+    const c = connFor(req);
+    const { tool, args } = req.body || {};
+    if (!tool) throw httpError(400, "Thiếu tool");
+    const r = await mcpHandle(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args || {} } });
+    res.json(r?.error ? { error: r.error } : r?.result || {});
+}));
+app.use("/api", api);
+
+// --- MCP công khai cho từng kết nối (Claude, Cursor…): Bearer <token riêng> ---
+app.post("/mcp/:id", wrap(async (req, res) => {
+    const c = findConn(req.params.id);
+    const tok = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    if (!c || !safeEq(tok, c.token)) return res.status(401).json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized" } });
+    const body = req.body;
+    if (Array.isArray(body)) {
+        const out = [];
+        for (const m of body) { const r = await mcpHandle(c, m); if (r) out.push(r); }
+        return out.length ? res.json(out) : res.status(202).end();
+    }
+    const r = await mcpHandle(c, body);
+    if (!r) return res.status(202).end();
+    res.json(r);
+}));
+app.all("/mcp/:id", (_req, res) => res.status(405).set("allow", "POST").json({ error: "Stateless MCP: chỉ hỗ trợ POST" }));
+
+app.use((err, _req, res, _next) => {
+    const status = err.status || 500;
+    if (status >= 500) console.error("[gateway]", err);
+    res.status(status).json({ error: err.message || "Lỗi máy chủ" });
+});
+
+// ---------- Khởi động ----------
+for (const c of conns) startMcp(c);
+const server = app.listen(PORT, () => console.log(`[gateway] nghe cổng ${PORT}, ${conns.length} tài khoản`));
+
+async function shutdown() {
+    server.close();
+    for (const s of logins.values()) s.child?.kill("SIGTERM");
+    await Promise.all(conns.map((c) => stopMcp(c.id)));
+    process.exit(0);
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

@@ -1,0 +1,31 @@
+# FINE Zalo Gateway — dán link repo này vào Hostinger Docker Manager → "Compose from URL".
+# Điền 2 biến trong mục Environment của Docker Manager:
+#   DOMAIN          tên miền đã trỏ A record về IP VPS, ví dụ zalo.fineai.vn
+#   GATEWAY_SECRET  chuỗi ngẫu nhiên >= 32 ký tự (dán y hệt vào Supabase secret ZALO_GATEWAY_SECRET)
+services:
+  zalo-gateway:
+    build: .
+    restart: unless-stopped
+    environment:
+      GATEWAY_SECRET: ${GATEWAY_SECRET:?Cần đặt GATEWAY_SECRET}
+      MAX_ACCOUNTS: ${MAX_ACCOUNTS:-10}
+      DEFAULT_PERMISSION: ${DEFAULT_PERMISSION:-read}
+    volumes:
+      - zalo-data:/data
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [zalo-gateway]
+    ports:
+      - "80:80"
+      - "443:443"
+    command: caddy reverse-proxy --from ${DOMAIN:?Cần đặt DOMAIN} --to zalo-gateway:8080
+    volumes:
+      - caddy-data:/data
+
+volumes:
+  zalo-data:
+  caddy-data:

@@ -1,0 +1,64 @@
+# FINE Zalo Gateway
+
+Gateway giúp FINE AI kết nối **Zalo cá nhân** bằng QR ngay trên giao diện (giống thẻ "Zalo Agent MCP" của Javis OS), không cần gõ lệnh trên VPS.
+
+Bên dưới chạy [`javis-zalo`](https://github.com/blogminhquy/javis-zalo) v1.14.0 (MIT), dùng API Zalo **không chính thức** (zca-js).
+> ⚠️ Tài khoản Zalo có thể bị hạn chế hoặc khoá. Nên dùng nick phụ, không gửi tự động hàng loạt.
+
+```
+FINE AI (Lovable) ──► Supabase Edge Function "zalo-gateway" ──HTTPS + GATEWAY_SECRET──► Gateway (VPS)
+Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/<id> ─┘      └─► javis-zalo mcp (mỗi nick 1 tiến trình)
+```
+
+## Cài trên Hostinger (không dùng Terminal)
+
+1. **Trỏ tên miền**: ở DNS của fineai.vn, tạo bản ghi `A`, tên `zalo`, giá trị = IP VPS.
+2. **Tạo khoá bí mật**: một chuỗi ngẫu nhiên ≥ 32 ký tự (trình quản lý mật khẩu tạo giúp). Giữ kín.
+3. hPanel → VPS → **Docker Manager** → **Compose** → **Compose from URL** → dán link repo GitHub này.
+4. Ở phần biến môi trường, điền `DOMAIN=zalo.fineai.vn` và `GATEWAY_SECRET=<khoá ở bước 2>` → **Deploy**.
+5. Mở `https://zalo.fineai.vn/health` thấy `{"ok":true,...}` là xong. HTTPS do Caddy tự cấp.
+
+> Nếu VPS đã có ứng dụng khác chiếm cổng 80/443 (Traefik, Nginx Proxy Manager…), xoá service `caddy` và
+> trỏ proxy sẵn có vào `zalo-gateway:8080`.
+
+Cập nhật: trong Docker Manager bấm **Redeploy** (kéo mã mới, phiên Zalo nằm trong volume `zalo-data` nên không phải quét lại).
+
+## Phân quyền
+
+| Mức | Tool được dùng |
+|---|---|
+| `read` – Chỉ đọc (**mặc định**) | get_messages, get_history, search_history, list_threads, search_threads, view_media, get_group_joins, list_join_requests, get_labels |
+| `draft` – Ghi nháp | thêm `zalo_mark_read` |
+| `full` – Toàn quyền | mọi tool, kể cả gửi tin, gửi file, duyệt người vào nhóm |
+
+Tool mới chưa có trong danh sách bị chặn ở mức read/draft.
+
+## API (Edge Function gọi, header `Authorization: Bearer <GATEWAY_SECRET>`)
+
+Mọi request nên kèm `owner=<supabase user id>` (query hoặc body) để mỗi người chỉ thấy kết nối của mình.
+
+| Method | Đường dẫn | Ý nghĩa |
+|---|---|---|
+| POST | `/api/logins` `{label, owner}` | Bắt đầu đăng nhập → `{sid}` |
+| GET | `/api/logins/:sid` | `{state: starting/qr/done/error, qr (dataUrl), error, connection}` — hỏi lại mỗi 2 giây |
+| DELETE | `/api/logins/:sid` | Huỷ |
+| GET | `/api/connections` | Danh sách kết nối `{id,label,name,ownId,permission,status,lastError}` |
+| PATCH | `/api/connections/:id` `{permission?, label?}` | Đổi quyền / tên |
+| POST | `/api/connections/:id/restart` | Khởi động lại tiến trình MCP |
+| DELETE | `/api/connections/:id` | Xoá kết nối + phiên |
+| GET | `/api/connections/:id/tools` | Tool được phép |
+| POST | `/api/connections/:id/call` `{tool, args}` | Gọi tool → kết quả MCP |
+| GET | `/api/connections/:id/mcp-credentials` | `{path, token}` để thêm vào Claude |
+| POST | `/api/connections/:id/rotate-token` | Đổi token MCP |
+
+## Dùng với Claude
+
+Claude → Settings → Connectors → **Add custom connector**: URL `https://zalo.fineai.vn/mcp/<id>`,
+header `Authorization: Bearer <token>` (lấy từ `mcp-credentials`). Gateway trả JSON (Streamable HTTP, stateless).
+
+## Lỗi thường gặp
+
+- **QR hết hạn**: QR sống 3 phút; bấm Kết nối lại.
+- **"Nick đã kết nối sẵn"**: Zalo chỉ giữ 1 kết nối Web mỗi nick; hai kết nối cùng nick sẽ đá nhau.
+- **status `restarting`, lastError "phiên đang dùng nơi khác"**: đóng Zalo Web / Javis / tiến trình khác đang dùng cùng nick, rồi bấm Khởi động lại.
+- Lịch sử chỉ có từ lúc kết nối, cộng khoảng 2 tuần tin Zalo gửi lại khi nối.

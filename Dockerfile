@@ -1,0 +1,14 @@
+FROM node:22-bookworm-slim
+ENV NODE_ENV=production DATA_DIR=/data PORT=8080
+# javis-zalo ghim theo tag (giống Javis OS). Muốn nâng cấp: đổi tag rồi Deploy lại.
+ARG JAVIS_ZALO=https://codeload.github.com/blogminhquy/javis-zalo/tar.gz/refs/tags/v1.14.0
+RUN npm install -g --omit=dev "$JAVIS_ZALO" && npm cache clean --force
+WORKDIR /app
+COPY package.json ./
+RUN npm install --omit=dev && npm cache clean --force
+COPY src ./src
+RUN mkdir -p /data && chown -R node:node /data
+USER node
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "src/server.js"]
