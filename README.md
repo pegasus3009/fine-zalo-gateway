@@ -51,6 +51,22 @@ Mọi request nên kèm `owner=<supabase user id>` (query hoặc body) để m�
 | GET | `/api/connections/:id/mcp-credentials` | `{path, token}` để thêm vào Claude |
 | POST | `/api/connections/:id/rotate-token` | Đổi token MCP |
 
+## Đẩy tin mới sang FINE (webhook)
+
+Đặt `FINE_WEBHOOK_URL` và `FINE_WEBHOOK_SECRET` (≥ 32 ký tự, khác GATEWAY_SECRET). Mỗi `PUSH_INTERVAL_MS`
+(mặc định 3 giây) gateway gom tin mới của từng nick và `POST` sang FINE:
+
+```json
+{ "type": "zalo.messages", "connectionId": "z_…", "owner": "<supabase user id>", "label": "Fine",
+  "ownId": "…", "messages": [ { "msgId": "…", "threadId": "…", "threadType": 0, "isSelf": false, "text": "…", … } ],
+  "sync": { "complete": true } }
+```
+
+Header `x-fine-timestamp` (giây) và `x-fine-signature: sha256=HMAC_SHA256(secret, "<timestamp>.<body>")`.
+FINE phải kiểm chữ ký, từ chối timestamp lệch > 5 phút, trả 2xx nhanh và **chống trùng theo `msgId`**
+(gửi hỏng sẽ được gửi lại). Tắt/bật theo từng nick: `PATCH /api/connections/:id {"push": false}`.
+Tin có `isSelf: true` là tin chính chủ nick gửi (bằng tay hoặc bot) — không được trả lời.
+
 ## Dùng với Claude
 
 Claude → Settings → Connectors → **Add custom connector**: URL `https://zalo.fineai.vn/mcp/<id>`,

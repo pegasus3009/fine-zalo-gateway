@@ -22,6 +22,10 @@ const BASE_PORT = Number(process.env.MCP_BASE_PORT) || 39000;
 const MAX_ACCOUNTS = Number(process.env.MAX_ACCOUNTS) || 10;
 const LOGIN_TIMEOUT_MS = 180_000; // QR Zalo sống ngắn
 const STORE = path.join(DATA, "connections.json");
+// Đẩy tin mới sang FINE (webhook). Bỏ trống thì tắt.
+const WEBHOOK_URL = process.env.FINE_WEBHOOK_URL || "";
+const WEBHOOK_SECRET = process.env.FINE_WEBHOOK_SECRET || "";
+const PUSH_INTERVAL_MS = Math.max(1000, Number(process.env.PUSH_INTERVAL_MS) || 3000);
 const ACCOUNTS_DIR = path.join(DATA, "accounts");
 
 if (SECRET.length < 32) {
@@ -67,6 +71,9 @@ const pub = (c) => {
         permission: c.permission, permissionLabel: PERM_LABEL[c.permission], createdAt: c.createdAt,
         status: rt?.child ? (rt.ready ? "running" : "starting") : rt?.stopping ? "stopped" : rt ? "restarting" : "starting",
         lastError: rt?.lastError || null,
+        push: WEBHOOK_URL ? c.push !== false : false,
+        lastPushAt: pushState.get(c.id)?.lastPushAt || null,
+        lastPushError: pushState.get(c.id)?.lastPushError || null,
     };
 };
 function freePort() {
@@ -270,6 +277,64 @@ async function mcpHandle(c, message) {
     return res;
 }
 
+// ---------- Đẩy tin mới sang FINE ----------
+// Mỗi PUSH_INTERVAL_MS hỏi bộ đệm nội bộ (127.0.0.1, rất nhẹ) bằng zalo_get_messages(since),
+// có tin mới thì POST sang FINE_WEBHOOK_URL, ký HMAC-SHA256 bằng FINE_WEBHOOK_SECRET.
+// Gửi hỏng thì giữ nguyên cursor, lần sau gửi lại (FINE phải chống trùng theo msgId).
+const pushState = new Map(); // id -> {since, busy, seen:Set, lastPushAt, lastPushError}
+
+function signBody(body, ts) {
+    return "sha256=" + crypto.createHmac("sha256", WEBHOOK_SECRET).update(`${ts}.${body}`).digest("hex");
+}
+async function postWebhook(payload) {
+    const body = JSON.stringify(payload);
+    const ts = String(Math.floor(Date.now() / 1000));
+    const r = await fetch(WEBHOOK_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-fine-timestamp": ts, "x-fine-signature": signBody(body, ts) },
+        body,
+        signal: AbortSignal.timeout(15_000),
+    });
+    if (!r.ok) throw new Error(`FINE webhook HTTP ${r.status}`);
+}
+const msgKey = (m) => String(m.msgId || m.cliMsgId || `${m.threadId}:${m.timestamp || m.ts}:${m._cursor}`);
+
+async function pushTick(c) {
+    const rt = procs.get(c.id);
+    if (!rt?.ready || c.push === false) return;
+    const st = pushState.get(c.id) || { since: 0, seen: new Set(), busy: false };
+    pushState.set(c.id, st);
+    if (st.busy) return;
+    st.busy = true;
+    try {
+        const r = await mcpForward(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "zalo_get_messages", arguments: { since: st.since, limit: 100 } } });
+        const text = r?.result?.content?.find((x) => x.type === "text")?.text;
+        if (!text || r?.result?.isError) return;
+        const data = JSON.parse(text);
+        // MCP vừa khởi động lại thì cursor quay về 0 — đọc lại từ đầu, chống trùng bằng msgId.
+        if (typeof data.cursor === "number" && data.cursor < st.since) { st.since = 0; return; }
+        const fresh = (data.messages || []).filter((m) => !st.seen.has(msgKey(m)));
+        if (fresh.length) {
+            await postWebhook({ type: "zalo.messages", connectionId: c.id, owner: c.owner, label: c.label, ownId: c.ownId, messages: fresh, sync: data.sync || null });
+            for (const m of fresh) st.seen.add(msgKey(m));
+            if (st.seen.size > 2000) st.seen = new Set([...st.seen].slice(-1000));
+            st.lastPushAt = new Date().toISOString();
+        }
+        st.lastPushError = null;
+        if (typeof data.cursor === "number") st.since = data.cursor;
+    } catch (e) {
+        st.lastPushError = e.message;
+    } finally {
+        st.busy = false;
+    }
+}
+if (WEBHOOK_URL && WEBHOOK_SECRET.length >= 32) {
+    setInterval(() => { for (const c of conns) pushTick(c); }, PUSH_INTERVAL_MS).unref();
+    console.log(`[gateway] đẩy tin mới sang ${new URL(WEBHOOK_URL).host} mỗi ${PUSH_INTERVAL_MS / 1000}s`);
+} else if (WEBHOOK_URL) {
+    console.error("[gateway] Có FINE_WEBHOOK_URL nhưng FINE_WEBHOOK_SECRET < 32 ký tự: tắt đẩy tin.");
+}
+
 // ---------- HTTP ----------
 const app = express();
 app.disable("x-powered-by");
@@ -327,6 +392,7 @@ api.patch("/connections/:id", (req, res) => {
         c.permission = req.body.permission;
     }
     if (typeof req.body?.label === "string" && req.body.label.trim()) c.label = req.body.label.trim().slice(0, 60);
+    if (typeof req.body?.push === "boolean") c.push = req.body.push;
     save();
     res.json({ connection: pub(c) });
 });

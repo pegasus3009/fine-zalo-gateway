@@ -10,6 +10,10 @@ services:
       GATEWAY_SECRET: ${GATEWAY_SECRET:?Cần đặt GATEWAY_SECRET}
       MAX_ACCOUNTS: ${MAX_ACCOUNTS:-10}
       DEFAULT_PERMISSION: ${DEFAULT_PERMISSION:-read}
+      # Đẩy tin mới sang FINE (để trống = tắt). Secret >= 32 ký tự, dán y hệt vào FINE.
+      FINE_WEBHOOK_URL: ${FINE_WEBHOOK_URL:-}
+      FINE_WEBHOOK_SECRET: ${FINE_WEBHOOK_SECRET:-}
+      PUSH_INTERVAL_MS: ${PUSH_INTERVAL_MS:-3000}
     volumes:
       - zalo-data:/data
     expose:
