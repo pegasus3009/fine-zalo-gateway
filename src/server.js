@@ -328,7 +328,8 @@ async function pushTick(c) {
         st.busy = false;
     }
 }
-if (WEBHOOK_URL && WEBHOOK_SECRET.length >= 32) {
+const PUSH_ON = Boolean(WEBHOOK_URL && WEBHOOK_SECRET.length >= 32);
+if (PUSH_ON) {
     setInterval(() => { for (const c of conns) pushTick(c); }, PUSH_INTERVAL_MS).unref();
     console.log(`[gateway] đẩy tin mới sang ${new URL(WEBHOOK_URL).host} mỗi ${PUSH_INTERVAL_MS / 1000}s`);
 } else if (WEBHOOK_URL) {
@@ -347,7 +348,18 @@ function safeEq(a, b) {
 }
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-app.get("/health", (_req, res) => res.json({ ok: true, accounts: conns.length }));
+// Chỉ lộ thông tin chẩn đoán, không lộ secret: có bật đẩy tin không, đẩy về host nào, lỗi gần nhất.
+app.get("/health", (_req, res) => {
+    const states = [...pushState.values()];
+    res.json({
+        ok: true,
+        version: "1.1.0",
+        accounts: conns.length,
+        running: conns.filter((c) => procs.get(c.id)?.ready).length,
+        push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, error: states.find((x) => x.lastPushError)?.lastPushError || null }
+            : { enabled: false, reason: !WEBHOOK_URL ? "thiếu FINE_WEBHOOK_URL" : "FINE_WEBHOOK_SECRET ngắn hơn 32 ký tự" },
+    });
+});
 
 // --- API quản trị (chỉ Edge Function của FINE gọi, kèm GATEWAY_SECRET) ---
 const api = express.Router();
