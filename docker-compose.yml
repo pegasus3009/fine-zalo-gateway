@@ -4,7 +4,9 @@
 #   GATEWAY_SECRET  chuỗi ngẫu nhiên >= 32 ký tự (dán y hệt vào Supabase secret ZALO_GATEWAY_SECRET)
 services:
   zalo-gateway:
-    build: .
+    # Ảnh do GitHub Actions build sẵn mỗi lần cập nhật mã. Redeploy là kéo bản mới nhất.
+    image: ghcr.io/pegasus3009/fine-zalo-gateway:latest
+    pull_policy: always
     restart: unless-stopped
     environment:
       GATEWAY_SECRET: ${GATEWAY_SECRET:?Cần đặt GATEWAY_SECRET}
