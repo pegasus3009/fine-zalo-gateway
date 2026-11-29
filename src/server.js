@@ -144,7 +144,7 @@ function diagnose(c, rt) {
         clearTimeout(t);
         try {
             const r = JSON.parse(out.trim().split("\n").pop());
-            rt.diagnosis = r;
+            rt.diagnosis = { ...r, at: new Date().toISOString() };
             rt.lastError = r.ok ? "Đăng nhập lại thử thì được; MCP sẽ tự chạy lại." : `Chẩn đoán [${r.step}]: ${r.msg}`;
         } catch { rt.lastError = (rt.lastError || "") + " | chẩn đoán không chạy được"; }
         setTimeout(() => (rt.diagnosing = false), 10 * 60_000); // chẩn đoán tối đa 10 phút/lần
@@ -391,11 +391,11 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.1.3",
+        version: "1.1.5",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
-        mcp: conns.map((c) => { const p = pub(c); return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null }; }),
+        mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d ? { ...d, at: d.at } : null }; }),
         push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, error: states.find((x) => x.lastPushError)?.lastPushError || null }
             : { enabled: false, reason: !WEBHOOK_URL ? "thiếu FINE_WEBHOOK_URL" : "FINE_WEBHOOK_SECRET ngắn hơn 32 ký tự" },
     });
