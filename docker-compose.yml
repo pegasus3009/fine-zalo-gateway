@@ -5,6 +5,10 @@ services:
     image: ghcr.io/pegasus3009/fine-zalo-gateway:latest
     pull_policy: always
     restart: unless-stopped
+    # DNS của VPS không phân giải được fineai.vn (ENOTFOUND) → dùng DNS công cộng.
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     environment:
       GATEWAY_SECRET: ${GATEWAY_SECRET:?Cần đặt GATEWAY_SECRET}
       MAX_ACCOUNTS: ${MAX_ACCOUNTS:-10}
