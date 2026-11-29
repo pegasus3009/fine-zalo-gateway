@@ -19,6 +19,24 @@ def resolve_public(*args, **kwargs):
     return [(2, 1, 6, "", ("8.8.8.8", 443))]
 
 class DownloadTests(unittest.TestCase):
+    def test_observed_zalo_file_cdn_can_download(self):
+        url = "https://file-stal-1.dlfl.vn/attachment/report.pdf"
+        self.assertEqual(p.validate_url(url, resolve_public), ("file-stal-1.dlfl.vn", "/attachment/report.pdf", "8.8.8.8"))
+        self.assertEqual(p.download(url, resolve_public, self.connection(body=b"pdf", length=3)), b"pdf")
+
+    def test_new_file_cdn_keeps_network_and_host_boundaries(self):
+        for host in ["dlfl.vn", "other.dlfl.vn", "file-stal-1.dlfl.vn.evil.test", "evilfile-stal-1.dlfl.vn", "flchat.vn", "api.flchat.vn", "file-stal-1.dlmd.me.evil.test", "x.dlmd.me"]:
+            with self.subTest(host=host), self.assertRaises(p.FileError):
+                p.validate_url(f"https://{host}/file.pdf", resolve_public)
+        for ip in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "fd00::1"]:
+            with self.subTest(ip=ip), self.assertRaises(p.FileError):
+                p.validate_url("https://file-stal-1.dlfl.vn/file.pdf", lambda *a, **kw: [(2, 1, 6, "", (ip, 443)), *resolve_public()])
+        for url in ["http://file-stal-1.dlfl.vn/a", "https://user:pass@file-stal-1.dlfl.vn/a", "https://file-stal-1.dlfl.vn:444/a"]:
+            with self.subTest(url=url), self.assertRaises(p.FileError):
+                p.validate_url(url, resolve_public)
+        with self.assertRaises(p.FileError):
+            p.download("https://file-stal-1.dlfl.vn/a", resolve_public, self.connection(status=302))
+
     def test_private_or_mixed_dns_and_non_cdn_rejected(self):
         for url in ["http://file.zadn.vn/a", "https://127.0.0.1/a", "https://evil.test/a", "https://zadn.vn.evil.test/a", "https://user:pass@zadn.vn/a", "https://zadn.vn:444/a"]:
             with self.assertRaises(p.FileError): p.validate_url(url, resolve_public)
@@ -39,6 +57,39 @@ class DownloadTests(unittest.TestCase):
             def getresponse(self): return Response()
             def close(self): pass
         return Connection
+
+    def chain(self, responses):
+        seen = []
+        class Response:
+            def __init__(self, status, location, body): self.status = status; self.location = location; self.stream = io.BytesIO(body)
+            def getheader(self, name, default=None):
+                if name == "Location": return self.location or default
+                if name == "Content-Length" and self.status == 200: return str(len(self.stream.getvalue()))
+                return default
+            def read(self, limit): return self.stream.read(limit)
+        class Connection:
+            sock = None
+            def __init__(self, host, **kw): seen.append(host); self.response = Response(*responses[len(seen) - 1])
+            def request(self, *a, **kw): pass
+            def getresponse(self): return self.response
+            def close(self): pass
+        return Connection, seen
+
+    def test_observed_zalo_redirect_chain_is_followed_and_revalidated(self):
+        conn, seen = self.chain([(301, "https://file-stal-1.flchat.vn/gr/a/b", b""), (302, "https://file-stal-1-aka-jpt.dlmd.me/gr/a/b", b""), (200, None, b"%PDF-1")])
+        self.assertEqual(p.download("https://file-stal-1.dlfl.vn/gr/a/b", resolve_public, conn), b"%PDF-1")
+        self.assertEqual(seen, ["file-stal-1.dlfl.vn", "file-stal-1.flchat.vn", "file-stal-1-aka-jpt.dlmd.me"])
+
+    def test_redirect_to_foreign_host_private_ip_http_or_loop_is_rejected(self):
+        for target in ["https://evil.test/a", "http://file-stal-1.flchat.vn/a", "https://127.0.0.1/a"]:
+            conn, _ = self.chain([(302, target, b""), (200, None, b"x")])
+            with self.subTest(target=target), self.assertRaises(p.FileError): p.download("https://file-stal-1.dlfl.vn/a", resolve_public, conn)
+        private = lambda host, *a, **kw: [(2, 1, 6, "", ("10.0.0.5" if "flchat" in host else "8.8.8.8", 443))]
+        conn, seen = self.chain([(302, "https://file-stal-1.flchat.vn/a", b""), (200, None, b"x")])
+        with self.assertRaises(p.FileError): p.download("https://file-stal-1.dlfl.vn/a", private, conn)
+        self.assertEqual(seen, ["file-stal-1.dlfl.vn"])
+        conn, _ = self.chain([(302, "/again", b"")] * (p.MAX_REDIRECTS + 2))
+        with self.assertRaises(p.FileError): p.download("https://file-stal-1.dlfl.vn/a", resolve_public, conn)
 
     def test_actual_streaming_and_incomplete_body(self):
         self.assertEqual(p.download("https://zadn.vn/a", resolve_public, self.connection(length=3)), b"abc")

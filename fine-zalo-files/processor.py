@@ -28,6 +28,10 @@ MAX_RATIO = 100
 TIMEOUT = 120
 MIME = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls": "application/vnd.ms-excel", "csv": "text/csv", "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt": "application/vnd.ms-powerpoint", "doc": "application/msword", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "zip": "application/zip"}
 CDNS = ("zadn.vn", "zdn.vn", "zalo.me", "zaloapp.com")
+# Verified Zalo file chain: file-stal-N.dlfl.vn -> file-stal-N.flchat.vn -> file-stal-N-aka-XX.dlmd.me.
+# Only these exact file-host shapes are allowed; other subdomains of the same domains stay blocked.
+FILE_CDN_HOST = re.compile(r"file-stal-[0-9]{1,3}(?:-aka-[a-z]{2,8})?\.(?:dlfl\.vn|flchat\.vn|dlmd\.me)")
+MAX_REDIRECTS = 3
 
 class FileError(Exception):
     pass
@@ -44,7 +48,8 @@ def validate_url(value, resolver=socket.getaddrinfo):
     try:
         url = urllib.parse.urlsplit(value)
         host = (url.hostname or "").lower()
-        if url.scheme != "https" or url.username or url.password or url.port not in (None, 443) or url.fragment or not any(host == d or host.endswith("." + d) for d in CDNS):
+        allowed_host = bool(FILE_CDN_HOST.fullmatch(host)) or any(host == d or host.endswith("." + d) for d in CDNS)
+        if url.scheme != "https" or url.username or url.password or url.port not in (None, 443) or url.fragment or not allowed_host:
             raise ValueError()
         addresses = list(dict.fromkeys(row[4][0] for row in resolver(host, 443, type=socket.SOCK_STREAM)))
         if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
@@ -54,16 +59,30 @@ def validate_url(value, resolver=socket.getaddrinfo):
         raise FileError("Đường tải file không hợp lệ hoặc trỏ vào mạng nội bộ.") from None
 
 def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection):
+    deadline = time.monotonic() + 30
+    for _hop in range(MAX_REDIRECTS + 1):
+        result = _download_once(value, resolver, connection_factory, deadline)
+        if isinstance(result, bytes):
+            return result
+        # Each redirect target is validated again (HTTPS, exact CDN host, public pinned IP).
+        value = urllib.parse.urljoin(value, result)
+    raise FileError("Đường tải file chuyển hướng quá nhiều lần.")
+
+def _download_once(value, resolver, connection_factory, deadline):
     host, path, address = validate_url(value, resolver)
     conn = connection_factory(host, timeout=30, context=ssl.create_default_context())
     # TLS still verifies the original CDN hostname; the TCP socket uses the validated IP.
     conn._create_connection = lambda _target, timeout=30, source_address=None: socket.create_connection((address, 443), timeout, source_address)
-    deadline = time.monotonic() + 30
     try:
         conn.request("GET", path, headers={"Accept": "application/octet-stream", "Accept-Encoding": "identity"})
         response = conn.getresponse()
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.getheader("Location")
+            if not location or len(location) > 2048:
+                raise FileError("Đường tải file chuyển hướng không hợp lệ.")
+            return location
         if 300 <= response.status < 400:
-            raise FileError("Đường tải file chuyển hướng; gateway cần lấy URL CDN trực tiếp mới.")
+            raise FileError("Đường tải file chuyển hướng không hợp lệ.")
         if response.status != 200:
             raise FileError("CDN không cho tải file hoặc URL đã hết hạn.")
         size = response.getheader("Content-Length")
