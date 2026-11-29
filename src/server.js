@@ -14,6 +14,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import dns from "node:dns";
+import { prepareGatewayMessage, acknowledgeGatewayFiles } from "./file-messages.mjs";
+import { pruneZaloFileCache } from "../fine-zalo-files/gateway-files.mjs";
 
 dns.setDefaultResultOrder("ipv4first");
 
@@ -77,6 +79,7 @@ const pub = (c) => {
         push: WEBHOOK_URL ? c.push !== false : false,
         lastPushAt: pushState.get(c.id)?.lastPushAt || null,
         lastPushError: pushState.get(c.id)?.lastPushError || null,
+        fileProcessing: pushState.get(c.id)?.fileProcessing || null,
     };
 };
 function freePort() {
@@ -332,7 +335,7 @@ async function postWebhook(payload) {
     });
     if (!r.ok) throw new Error(`FINE webhook HTTP ${r.status}`);
 }
-const msgKey = (m) => String(m.msgId || m.cliMsgId || `${m.threadId}:${m.timestamp || m.ts}:${m._cursor}`);
+const msgKey = (m) => String(m.msgId || m.id || m.cliMsgId || `${m.threadId}:${m.timestamp || m.ts}:${m._cursor}`);
 
 async function pushTick(c) {
     const rt = procs.get(c.id);
@@ -349,14 +352,23 @@ async function pushTick(c) {
         // MCP vừa khởi động lại thì cursor quay về 0 — đọc lại từ đầu, chống trùng bằng msgId.
         if (typeof data.cursor === "number" && data.cursor < st.since) { st.since = 0; return; }
         const fresh = (data.messages || []).filter((m) => !st.seen.has(msgKey(m)));
+        const batch = fresh.slice(0, 3);
         if (fresh.length) {
-            await postWebhook({ type: "zalo.messages", connectionId: c.id, owner: c.owner, label: c.label, ownId: c.ownId, messages: fresh, sync: data.sync || null });
-            for (const m of fresh) st.seen.add(msgKey(m));
+            // Publish one message at a time: a 10 MiB binary must not overflow a batched webhook.
+            for (const m of batch) {
+                const prepared = await prepareGatewayMessage(c, m, DATA, async ({ state }) => { st.fileProcessing = { state, checkedAt: new Date().toISOString() }; });
+                if (findConn(c.id) !== c || c.push === false) throw new Error("Kết nối đã ngắt; không đưa file lên FINE.");
+                if (prepared.message) {
+                    await postWebhook({ type: "zalo.messages", connectionId: c.id, owner: c.owner, label: c.label, ownId: c.ownId, messages: [prepared.message], sync: data.sync || null });
+                    await acknowledgeGatewayFiles(DATA, prepared.keys);
+                }
+                st.seen.add(msgKey(m));
+            }
             if (st.seen.size > 2000) st.seen = new Set([...st.seen].slice(-1000));
             st.lastPushAt = new Date().toISOString();
         }
         st.lastPushError = null;
-        if (typeof data.cursor === "number") st.since = data.cursor;
+        if (typeof data.cursor === "number" && batch.length === fresh.length) st.since = data.cursor;
     } catch (e) {
         // "fetch failed" của Node giấu lý do thật trong e.cause (DNS, kết nối bị từ chối, TLS…).
         const cause = e?.cause ? ` (${[e.cause.code, e.cause.message].filter(Boolean).join(": ")})` : "";
@@ -367,6 +379,9 @@ async function pushTick(c) {
     }
 }
 const PUSH_ON = Boolean(WEBHOOK_URL && WEBHOOK_SECRET.length >= 32);
+const pruneFiles = () => pruneZaloFileCache(path.join(DATA, "file-journal")).catch(() => console.error("[files] Chưa dọn được file tạm."));
+void pruneFiles();
+setInterval(pruneFiles, 600000).unref();
 if (PUSH_ON) {
     setInterval(() => { for (const c of conns) pushTick(c); }, PUSH_INTERVAL_MS).unref();
     console.log(`[gateway] đẩy tin mới sang ${new URL(WEBHOOK_URL).host} mỗi ${PUSH_INTERVAL_MS / 1000}s`);
@@ -391,11 +406,11 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.1.5",
+        version: "1.2.0",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
-        mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d ? { ...d, at: d.at } : null }; }),
+        mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d || null }; }),
         push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, error: states.find((x) => x.lastPushError)?.lastPushError || null }
             : { enabled: false, reason: !WEBHOOK_URL ? "thiếu FINE_WEBHOOK_URL" : "FINE_WEBHOOK_SECRET ngắn hơn 32 ký tự" },
     });
