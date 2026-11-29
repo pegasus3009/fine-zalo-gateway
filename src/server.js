@@ -63,6 +63,13 @@ try {
 } catch {
     conns = [];
 }
+// Kết nối đã xoá: nhớ (owner, ownId) → id cũ để nếu chủ quét lại đúng nick thì dùng lại id
+// (FINE gắn bot, hội thoại, lịch sử, tài liệu theo id kết nối). Không giữ phiên/credentials.
+const RETIRED = path.join(DATA, "retired.json");
+let retired = [];
+try { retired = JSON.parse(fs.readFileSync(RETIRED, "utf8")); } catch { retired = []; }
+function saveRetired() { fs.writeFileSync(RETIRED, JSON.stringify(retired.slice(-500), null, 2), { mode: 0o600 }); }
+
 function save() {
     const tmp = STORE + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(conns, null, 2), { mode: 0o600 });
@@ -186,15 +193,15 @@ function readOwnIds(home) {
     return ids;
 }
 
-function startLogin({ label, owner }) {
+function startLogin({ label, owner, reloginId = null, permission = null }) {
     const active = [...logins.values()].filter((s) => s.state === "starting" || s.state === "qr");
     if (active.length >= 3) throw httpError(429, "Đang có quá nhiều lượt quét QR cùng lúc, thử lại sau.");
-    if (conns.length >= MAX_ACCOUNTS) throw httpError(409, `Đã đạt giới hạn ${MAX_ACCOUNTS} tài khoản.`);
+    if (!reloginId && conns.length >= MAX_ACCOUNTS) throw httpError(409, `Đã đạt giới hạn ${MAX_ACCOUNTS} tài khoản.`);
     const sid = crypto.randomUUID();
     const id = "z_" + crypto.randomBytes(6).toString("hex");
     const home = path.join(ACCOUNTS_DIR, id);
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const sess = { sid, id, state: "starting", qr: "", error: "", home, label: (label || "").slice(0, 60), owner: owner || null, ts: Date.now() };
+    const sess = { sid, id, state: "starting", qr: "", error: "", home, label: (label || "").slice(0, 60), owner: owner || null, ts: Date.now(), reloginId, permission: PERMISSIONS.includes(permission) ? permission : null };
     const child = spawn(BIN, ["login", "--json"], {
         env: { ...process.env, HOME: home, USERPROFILE: home },
         stdio: ["ignore", "pipe", "pipe"],
@@ -220,7 +227,22 @@ function startLogin({ label, owner }) {
     child.on("error", (e) => fail(sess, `Không chạy được ${BIN}: ${e.message}`));
     child.on("exit", () => {
         if (sess.state === "starting" || sess.state === "qr") fail(sess, "QR đã hết hạn hoặc đăng nhập bị huỷ. Bấm Kết nối để tạo mã mới.");
-        if (sess.state === "done" && sess.connId && findConn(sess.connId)) startMcp(findConn(sess.connId));
+        if (sess.state !== "done" || !sess.connId || !findConn(sess.connId)) return;
+        const c = findConn(sess.connId);
+        if (!sess.swap) return startMcp(c);
+        // Đăng nhập lại vào kết nối cũ: giữ nguyên id (bot, hội thoại, lịch sử bên FINE gắn theo id), chỉ thay phiên.
+        stopMcp(c.id).then(() => {
+            const from = path.join(sess.home, ".zalo-agent-cli"), to = path.join(c.home, ".zalo-agent-cli");
+            try {
+                if (fs.existsSync(from)) {
+                    fs.rmSync(to, { recursive: true, force: true });
+                    try { fs.renameSync(from, to); } catch { fs.cpSync(from, to, { recursive: true }); }
+                }
+            } catch (e) { console.error(`[relogin ${c.id}] chép phiên lỗi: ${e.message}`); }
+            fs.rmSync(sess.home, { recursive: true, force: true });
+            const rt = procs.get(c.id); if (rt) { rt.lastError = null; rt.diagnosis = null; rt.restarts = 0; }
+            startMcp(c);
+        });
     });
     sess.timer = setTimeout(() => {
         if (sess.state === "starting" || sess.state === "qr") {
@@ -243,25 +265,45 @@ function finishLogin(sess, ev) {
     const ownId = String(ev.ownId || "");
     const ids = readOwnIds(sess.home);
     if (ownId) ids.add(ownId);
+    const finish = (connId, swap) => {
+        Object.assign(sess, { state: "done", qr: "", connId, swap });
+        clearTimeout(sess.timer);
+        setTimeout(() => sess.child?.exitCode === null && sess.child.kill("SIGTERM"), 10_000);
+        setTimeout(() => sess.child?.exitCode === null && sess.child.kill("SIGKILL"), 15_000);
+    };
+    // Kết nối lại một kết nối đã có (nút "Kết nối lại"): phải đúng nick cũ.
+    if (sess.reloginId) {
+        const t = findConn(sess.reloginId);
+        if (!t) return fail(sess, "Kết nối cũ không còn.");
+        if (t.ownId && ownId && t.ownId !== ownId) return fail(sess, `Bạn vừa quét bằng nick khác. Hãy mở app Zalo của nick "${t.name || t.label}" rồi quét lại.`);
+        if (ev.name) t.name = ev.name;
+        if (!t.ownId && ownId) t.ownId = ownId;
+        save();
+        return finish(t.id, true);
+    }
     const dup = conns.find((c) => c.ownId && ids.has(c.ownId));
     if (dup) {
-        // Zalo chỉ giữ 1 kết nối Web mỗi nick: 2 kết nối cùng nick sẽ đá nhau, bot lỡ tin.
-        return fail(sess, `Nick Zalo vừa quét đã kết nối sẵn ở "${dup.label}". Muốn nối nick khác, mở app Zalo bằng nick đó rồi quét lại.`);
+        // Cùng chủ quét lại đúng nick đã có → nối vào kết nối cũ, giữ nguyên bot/hội thoại/lịch sử.
+        if (dup.owner && dup.owner === sess.owner) {
+            if (ev.name) dup.name = ev.name;
+            save();
+            return finish(dup.id, true);
+        }
+        // Zalo chỉ giữ 1 kết nối Web mỗi nick; nick của người khác thì không cho nối chồng.
+        return fail(sess, "Nick Zalo này đang được một tài khoản FINE khác kết nối. Liên hệ quản trị nếu đây là nick của bạn.");
     }
+    const old = ownId && sess.owner ? retired.find((r) => r.owner === sess.owner && r.ownId === ownId && !findConn(r.id)) : null;
+    if (old) { retired = retired.filter((r) => r !== old); saveRetired(); }
     const c = {
-        id: sess.id, label: sess.label || ev.name || ownId || "Zalo", owner: sess.owner,
+        id: old?.id || sess.id, label: sess.label || old?.label || ev.name || ownId || "Zalo", owner: sess.owner,
         ownId, name: ev.name || "", home: sess.home, port: freePort(),
-        token: crypto.randomBytes(32).toString("base64url"), permission: DEFAULT_PERMISSION,
+        token: crypto.randomBytes(32).toString("base64url"), permission: sess.permission || DEFAULT_PERMISSION,
         createdAt: new Date().toISOString(),
     };
     conns.push(c);
     save();
-    Object.assign(sess, { state: "done", qr: "", connId: c.id });
-    clearTimeout(sess.timer);
-    // Đóng tiến trình login trước khi mở MCP, tránh 2 phiên cùng nick. MCP được bật trong handler 'exit'.
-    // Như Javis: để tiến trình login tự thoát (đã lưu credentials), quá 10s mới ép dừng.
-    setTimeout(() => sess.child?.exitCode === null && sess.child.kill("SIGTERM"), 10_000);
-    setTimeout(() => sess.child?.exitCode === null && sess.child.kill("SIGKILL"), 15_000);
+    // Đóng tiến trình login trước khi mở MCP (tránh 2 phiên cùng nick); MCP bật trong handler 'exit'.
+    finish(c.id, false);
 }
 
 setInterval(() => {
@@ -406,7 +448,7 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.2.0",
+        version: "1.3.0",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
@@ -433,7 +475,7 @@ function connFor(req) {
 }
 
 api.post("/logins", (req, res) => {
-    const s = startLogin({ label: req.body?.label, owner: ownerOf(req) });
+    const s = startLogin({ label: req.body?.label, owner: ownerOf(req), permission: req.body?.permission });
     res.status(201).json({ sid: s.sid, state: s.state });
 });
 api.get("/logins/:sid", (req, res) => {
@@ -463,6 +505,12 @@ api.patch("/connections/:id", (req, res) => {
     save();
     res.json({ connection: pub(c) });
 });
+// "Kết nối lại": quét QR lại cho kết nối đã có, giữ nguyên id. Trả về sid để hỏi /logins/:sid như thường.
+api.post("/connections/:id/relogin", (req, res) => {
+    const c = connFor(req);
+    const s = startLogin({ label: c.label, owner: c.owner, reloginId: c.id });
+    res.status(201).json({ sid: s.sid, state: s.state });
+});
 api.post("/connections/:id/restart", wrap(async (req, res) => {
     const c = connFor(req);
     await stopMcp(c.id);
@@ -475,6 +523,7 @@ api.delete("/connections/:id", wrap(async (req, res) => {
     procs.delete(c.id);
     conns = conns.filter((x) => x.id !== c.id);
     save();
+    if (c.ownId && c.owner) { retired = retired.filter((r) => r.id !== c.id); retired.push({ id: c.id, owner: c.owner, ownId: c.ownId, label: c.label, at: new Date().toISOString() }); saveRetired(); }
     fs.rmSync(c.home, { recursive: true, force: true });
     res.json({ ok: true });
 }));

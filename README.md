@@ -39,7 +39,8 @@ Mọi request nên kèm `owner=<supabase user id>` (query hoặc body) để m�
 
 | Method | Đường dẫn | Ý nghĩa |
 |---|---|---|
-| POST | `/api/logins` `{label, owner}` | Bắt đầu đăng nhập → `{sid}` |
+| POST | `/api/logins` `{label, owner, permission?}` | Bắt đầu đăng nhập → `{sid}`. Cùng owner quét lại đúng nick đã có (hoặc đã xoá) → **dùng lại id cũ** |
+| POST | `/api/connections/:id/relogin` | Kết nối lại (quét QR mới) cho kết nối đã có, giữ nguyên id; quét nhầm nick khác thì báo lỗi |
 | GET | `/api/logins/:sid` | `{state: starting/qr/done/error, qr (dataUrl), error, connection}` — hỏi lại mỗi 2 giây |
 | DELETE | `/api/logins/:sid` | Huỷ |
 | GET | `/api/connections` | Danh sách kết nối `{id,label,name,ownId,permission,status,lastError}` |
