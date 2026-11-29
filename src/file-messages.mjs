@@ -2,12 +2,17 @@ import path from 'node:path';
 
 import { receiveZaloFile, acknowledgeZaloFile } from '../fine-zalo-files/gateway-files.mjs';
 
-const TYPES = /\.(docx?|pdf|png|jpe?g|webp|zip|txt|md)$/i;
+const TYPES = /\.(docx?|xlsx?|pptx?|csv|pdf|png|jpe?g|webp|zip|txt|md)$/i;
 const EXT_BY_MIME = {
   'application/pdf': 'pdf',
   'application/msword': 'doc',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'application/zip': 'zip',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-excel': 'xls',
+  'text/csv': 'csv',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.ms-powerpoint': 'ppt',
   'text/plain': 'txt',
   'text/markdown': 'md',
   'image/png': 'png',

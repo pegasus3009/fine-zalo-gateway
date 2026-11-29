@@ -14,7 +14,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import dns from "node:dns";
-import { prepareGatewayMessage, acknowledgeGatewayFiles } from "./file-messages.mjs";
+import { prepareGatewayMessage, acknowledgeGatewayFiles, gatewayFile } from "./file-messages.mjs";
+import { receiveZaloFile } from "../fine-zalo-files/gateway-files.mjs";
 import { pruneZaloFileCache } from "../fine-zalo-files/gateway-files.mjs";
 
 dns.setDefaultResultOrder("ipv4first");
@@ -448,7 +449,7 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.3.0",
+        version: "1.4.0",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
@@ -539,6 +540,23 @@ api.post("/connections/:id/rotate-token", wrap(async (req, res) => {
     await stopMcp(c.id);
     startMcp(c);
     res.json({ path: `/mcp/${c.id}`, token: c.token });
+}));
+// Đọc file đính kèm cho luồng FINE tự KÉO tin (VPS không đẩy được sang FINE).
+// Nhận nguyên message từ zalo_get_messages ({id|msgId, threadId, attachment:{url,description,type}})
+// hoặc {msgId, threadId, fileName, url}. Trả {fileName, mimeType, extractedText, processingState, contentBase64?}.
+api.post("/connections/:id/files", wrap(async (req, res) => {
+    const c = connFor(req);
+    const b = req.body || {};
+    const msg = b.message && typeof b.message === "object" ? b.message : { id: b.msgId, threadId: b.threadId, attachment: { url: b.url, description: b.fileName, type: b.type || "share.file" } };
+    const msgId = String(msg.msgId || msg.id || "");
+    const threadId = String(msg.threadId || b.threadId || "");
+    const file = gatewayFile(msg);
+    if (!msgId || !threadId) throw httpError(400, "Thiếu msgId/threadId của tin có file.");
+    if (!file) throw httpError(422, "Tin này không có file đọc được (cần tên tệp hoặc ảnh).");
+    const r = await receiveZaloFile({ owner: c.owner || "owner", connectionId: c.id, msgId, threadId }, { ...file, key: msgId }, { stateDir: path.join(DATA, "file-journal") });
+    const att = r.attachment || { fileName: file.fileName, processingState: "error", processingError: "Tệp này đã được giao trước đó." };
+    if (b.includeContent === false) delete att.contentBase64;
+    res.json({ duplicate: r.duplicate, attachment: att });
 }));
 // Tiện cho Edge Function: không cần MCP client trong Deno.
 api.get("/connections/:id/tools", wrap(async (req, res) => {

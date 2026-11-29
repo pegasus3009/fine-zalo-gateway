@@ -26,7 +26,7 @@ MAX_TEXT = 500000
 MAX_PAGES = 80
 MAX_RATIO = 100
 TIMEOUT = 120
-MIME = {"doc": "application/msword", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "zip": "application/zip"}
+MIME = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls": "application/vnd.ms-excel", "csv": "text/csv", "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt": "application/vnd.ms-powerpoint", "doc": "application/msword", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "zip": "application/zip"}
 CDNS = ("zadn.vn", "zdn.vn", "zalo.me", "zaloapp.com")
 
 class FileError(Exception):
@@ -163,15 +163,94 @@ def command(args, cwd, deadline, output=None):
     except (OSError, subprocess.CalledProcessError, UnicodeError):
         raise FileError("Bộ đọc/OCR cục bộ chưa sẵn sàng hoặc file không hợp lệ.") from None
 
+def safe_xml(files, name):
+    raw = files.get(name)
+    if raw is None:
+        return None
+    if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+        raise FileError("Tệp Office có thực thể XML không an toàn.")
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError:
+        raise FileError("Tệp Office bị hỏng.") from None
+
+def col_index(ref):
+    n = 0
+    for ch in ref:
+        if not ch.isalpha():
+            break
+        n = n * 26 + (ord(ch.upper()) - 64)
+    return max(n - 1, 0)
+
+def xlsx_text(data):
+    """Đọc XLSX thuần Python (không macro, không công thức tính lại): mỗi sheet thành bảng TSV."""
+    files = dict(checked_zip(data, office=True))
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    shared = []
+    sst = safe_xml(files, "xl/sharedStrings.xml")
+    if sst is not None:
+        shared = ["".join(t.text or "" for t in si.iter(ns + "t")) for si in sst.iter(ns + "si")]
+    wb = safe_xml(files, "xl/workbook.xml")
+    if wb is None:
+        raise FileError("XLSX không có workbook.")
+    rels = safe_xml(files, "xl/_rels/workbook.xml.rels")
+    relmap = {r.get("Id"): r.get("Target", "") for r in (rels if rels is not None else [])}
+    out = []
+    for sheet in wb.iter(ns + "sheet"):
+        target = relmap.get(sheet.get(rns + "id"), "")
+        path = target.lstrip("/") if target.startswith("/") else "xl/" + target
+        root = safe_xml(files, path)
+        if root is None:
+            continue
+        lines = []
+        for row in root.iter(ns + "row"):
+            cells = []
+            for c in row.iter(ns + "c"):
+                kind, v = c.get("t"), c.find(ns + "v")
+                if kind == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(shared):
+                    val = shared[int(v.text)]
+                elif kind == "inlineStr":
+                    val = "".join(t.text or "" for t in c.iter(ns + "t"))
+                else:
+                    val = v.text if v is not None and v.text else ""
+                col = col_index(c.get("r", "")) if c.get("r") else len(cells)
+                while len(cells) < col:
+                    cells.append("")
+                cells.append(val.replace("\t", " ").replace("\r", " ").replace("\n", " "))
+            if any(x.strip() for x in cells):
+                lines.append("\t".join(cells).rstrip())
+            if sum(len(x) for x in lines) > MAX_TEXT:
+                raise FileError("Bảng tính vượt 500.000 ký tự; không tự cắt.")
+        out.append("## " + (sheet.get("name") or "Sheet") + "\n" + "\n".join(lines))
+    return bounded_text("\n\n".join(out))
+
+def pptx_text(data):
+    files = dict(checked_zip(data, office=True))
+    ans = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    slides = sorted((n for n in files if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)), key=lambda n: int(re.search(r"(\d+)", n.rsplit("/", 1)[-1])[1]))
+    out = []
+    for i, name in enumerate(slides, 1):
+        root = safe_xml(files, name)
+        paras = ["".join(t.text or "" for t in p.iter(ans + "t")) for p in root.iter(ans + "p")]
+        out.append(f"## Trang {i}\n" + "\n".join(x for x in paras if x.strip()))
+    return bounded_text("\n\n".join(out))
+
 def extract(name, data, work, deadline):
     ext = safe_name(name)
     if not data or len(data) > MAX_FILE:
         raise FileError("File rỗng hoặc vượt 10 MiB.")
-    if ext in ("txt", "md"):
+    if ext in ("txt", "md", "csv"):
         try:
             return bounded_text(data.decode("utf-8-sig"))
         except UnicodeError:
+            if ext == "csv":
+                return bounded_text(data.decode("cp1258", errors="replace"))
             raise FileError("File chữ phải là UTF-8.") from None
+    if ext == "xlsx":
+        return xlsx_text(data)
+    if ext == "pptx":
+        return pptx_text(data)
     if ext == "docx":
         files = dict(checked_zip(data, office=True))
         xml = files.get("word/document.xml")
@@ -194,6 +273,15 @@ def extract(name, data, work, deadline):
         if not converted.exists() or converted.stat().st_size > MAX_FILE:
             raise FileError("Chưa chuyển được DOC sang DOCX.")
         return extract("input.docx", converted.read_bytes(), work, deadline)
+    if ext in ("xls", "ppt"):
+        if not data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+            raise FileError("File Office cũ không đúng định dạng.")
+        target = "xlsx" if ext == "xls" else "pptx"
+        command(["libreoffice", "-env:UserInstallation=file://" + str(work / "lo-profile"), "--headless", "--convert-to", target, "--outdir", str(work), str(source)], work, deadline)
+        converted = work / ("input." + target)
+        if not converted.exists() or converted.stat().st_size > MAX_FILE:
+            raise FileError("Chưa chuyển được tệp Office cũ.")
+        return extract("input." + target, converted.read_bytes(), work, deadline)
     if ext == "pdf":
         if not data.startswith(b"%PDF-"):
             raise FileError("File không đúng định dạng PDF.")
