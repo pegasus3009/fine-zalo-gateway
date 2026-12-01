@@ -506,16 +506,19 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 // Kiểm tra đường ra máy chủ Zalo qua IPv4/IPv6 (kết quả giữ 60s, không lộ dữ liệu nick).
 app.get("/net-check", async (_req, res) => { res.json(await netCheck()); });
 
-app.get("/health", (_req, res) => {
+app.get("/health", (req, res) => {
     const states = [...pushState.values()];
+    // FINE gọi kèm GATEWAY_SECRET → thêm id kết nối và giờ đẩy tin riêng từng nick (để phát hiện realtime chậm).
+    // Không có secret thì giữ bản công khai, không lộ id.
+    const trusted = SECRET && safeEq((req.headers.authorization || "").replace(/^Bearer\s+/i, ""), SECRET);
     res.json({
         ok: true,
-        version: "1.8.2",
+        version: "1.8.3",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
-        mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; const l = listenerHealth(c.id); return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d || null, listener: { connected: l.connected, downSince: l.downSince, lastPollAt: l.lastPollAt, lastMessageAt: l.lastMessageAt, autoRestarts: l.autoRestarts.length, lastEvent: l.events[0] || null } }; }),
+        mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; const l = listenerHealth(c.id); const st = pushState.get(c.id); return { ...(trusted ? { id: c.id, push: { lastPushAt: st?.lastPushAt || null, cursor: st?.since ?? null, error: st?.lastPushError || null } } : {}), status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d || null, listener: { connected: l.connected, downSince: l.downSince, lastPollAt: l.lastPollAt, lastMessageAt: l.lastMessageAt, autoRestarts: l.autoRestarts.length, lastEvent: l.events[0] || null } }; }),
         push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, cursor: states.map((x) => x.since ?? null), cursorResets: states.reduce((n, x) => n + (x.cursorResets || 0), 0), mcpStartedAt: states.map((x) => (x.mcpStartedAt ? new Date(x.mcpStartedAt).toISOString() : null)), error: states.find((x) => x.lastPushError)?.lastPushError || null }
             : { enabled: false, reason: !WEBHOOK_URL ? "thiếu FINE_WEBHOOK_URL" : "FINE_WEBHOOK_SECRET ngắn hơn 32 ký tự" },
     });

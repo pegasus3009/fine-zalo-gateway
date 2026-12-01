@@ -12,6 +12,12 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+
+## v1.8.3 — /health cho FINE có id và giờ đẩy tin từng nick
+
+Gọi `/health` kèm `Authorization: Bearer GATEWAY_SECRET` thì mỗi mục `mcp[]` có thêm `id` và `push {lastPushAt, cursor, error}`,
+để FINE ghép trạng thái nghe tin và phát hiện "realtime chậm" theo từng nick. Không kèm secret thì vẫn là bản công khai, không lộ id.
+
 ## v1.8.2 — đi đường IPv6 khi IPv4 của VPS không ra được Zalo
 
 Trên VPS, `curl -4 https://wpa.chat.zalo.me` có lúc timeout trong khi `curl -6` vẫn được. MCP khi đó báo "Not logged in" (lỗi mạng `fetch failed`).
