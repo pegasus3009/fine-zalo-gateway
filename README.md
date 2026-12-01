@@ -86,3 +86,7 @@ header `Authorization: Bearer <token>` (lấy từ `mcp-credentials`). Gateway t
 Body: `{ "threadId": "...", "threadType": 0|1, "contentBase64": "<base64 hoặc data URL>" | "url": "https://...", "caption": "...", "fileName": "ten-anh" }`
 - Chỉ PNG/JPEG/WEBP/GIF (kiểm tra nội dung thật), tối đa 12MB, url phải https.
 - Ghi tạm vào outbox riêng của tài khoản rồi gọi `zalo_send_file` (vẫn theo quyền của kết nối: cần Toàn quyền), xoá tệp sau 60 giây.
+
+### Gửi tệp kết quả vào Zalo (v1.6.0)
+`POST /api/connections/:id/send-file` — body `{ threadId, threadType, fileName: "Slide giao ban.pptx", contentBase64 | url (https), caption }`.
+Cho phép pdf, docx/doc, xlsx/xls, pptx/ppt, csv, txt, md, ảnh, zip; tối đa 25MB. Ghi tạm vào outbox riêng của tài khoản, gọi `zalo_send_file` (cần Toàn quyền), xoá sau 2 phút.
