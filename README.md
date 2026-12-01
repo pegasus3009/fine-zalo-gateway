@@ -79,3 +79,10 @@ header `Authorization: Bearer <token>` (lấy từ `mcp-credentials`). Gateway t
 - **"Nick đã kết nối sẵn"**: Zalo chỉ giữ 1 kết nối Web mỗi nick; hai kết nối cùng nick sẽ đá nhau.
 - **status `restarting`, lastError "phiên đang dùng nơi khác"**: đóng Zalo Web / Javis / tiến trình khác đang dùng cùng nick, rồi bấm Khởi động lại.
 - Lịch sử chỉ có từ lúc kết nối, cộng khoảng 2 tuần tin Zalo gửi lại khi nối.
+
+
+### Gửi ảnh vào Zalo (v1.5.0)
+`POST /api/connections/:id/send-image` (Bearer GATEWAY_SECRET, có `x-fine-owner` nếu dùng phạm vi chủ)
+Body: `{ "threadId": "...", "threadType": 0|1, "contentBase64": "<base64 hoặc data URL>" | "url": "https://...", "caption": "...", "fileName": "ten-anh" }`
+- Chỉ PNG/JPEG/WEBP/GIF (kiểm tra nội dung thật), tối đa 12MB, url phải https.
+- Ghi tạm vào outbox riêng của tài khoản rồi gọi `zalo_send_file` (vẫn theo quyền của kết nối: cần Toàn quyền), xoá tệp sau 60 giây.

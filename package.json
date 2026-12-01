@@ -1,12 +1,18 @@
 {
   "name": "fine-zalo-gateway",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "private": true,
   "description": "Gateway HTTP cho javis-zalo: QR login, đa tài khoản, phân quyền, MCP từ xa cho FINE AI",
   "type": "module",
   "main": "src/server.js",
-  "scripts": { "start": "node src/server.js" },
-  "engines": { "node": ">=20" },
-  "dependencies": { "express": "^5.2.1" },
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^5.2.1"
+  },
   "license": "MIT"
 }

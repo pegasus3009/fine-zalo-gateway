@@ -16,6 +16,7 @@ import crypto from "node:crypto";
 import dns from "node:dns";
 import { prepareGatewayMessage, acknowledgeGatewayFiles, gatewayFile } from "./file-messages.mjs";
 import { receiveZaloFile } from "../fine-zalo-files/gateway-files.mjs";
+import { loadImage } from "./send-image.mjs";
 import { pruneZaloFileCache } from "../fine-zalo-files/gateway-files.mjs";
 
 dns.setDefaultResultOrder("ipv4first");
@@ -435,7 +436,7 @@ if (PUSH_ON) {
 // ---------- HTTP ----------
 const app = express();
 app.disable("x-powered-by");
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json({ limit: "20mb" }));
 
 function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
 function safeEq(a, b) {
@@ -449,7 +450,7 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.4.1",
+        version: "1.5.0",
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
@@ -557,6 +558,28 @@ api.post("/connections/:id/files", wrap(async (req, res) => {
     const att = r.attachment || { fileName: file.fileName, processingState: "error", processingError: "Tệp này đã được giao trước đó." };
     if (b.includeContent === false) delete att.contentBase64;
     res.json({ duplicate: r.duplicate, attachment: att });
+}));
+// Gửi ảnh do FINE tạo vào Zalo: nhận contentBase64 (ưu tiên) hoặc url https, ghi vào outbox
+// riêng của tài khoản rồi gọi zalo_send_file (vẫn chịu lọc quyền của kết nối), xoá tệp sau khi gửi.
+api.post("/connections/:id/send-image", wrap(async (req, res) => {
+    const c = connFor(req);
+    const b = req.body || {};
+    const threadId = String(b.threadId || "");
+    if (!threadId) throw httpError(400, "Thiếu threadId");
+    const threadType = Number(b.threadType) === 1 ? 1 : 0;
+    const img = await loadImage(b);
+    const outbox = path.join(c.home, ".zalo-agent-cli", "outbox");
+    fs.mkdirSync(outbox, { recursive: true });
+    const base = String(b.fileName || "fine-image").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/\.[a-z0-9]+$/i, "").slice(0, 60) || "fine-image";
+    const file = path.join(outbox, `${base}-${crypto.randomBytes(4).toString("hex")}${img.ext}`);
+    fs.writeFileSync(file, img.buf, { mode: 0o600 });
+    try {
+        const r = await mcpHandle(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "zalo_send_file", arguments: { threadId, threadType, paths: [file], caption: String(b.caption || "").slice(0, 2000) } } });
+        res.json(r?.error ? { error: r.error } : r?.result || {});
+    } finally {
+        // Zalo đã tải xong khi tool trả về; xoá trễ một chút cho an toàn.
+        setTimeout(() => fs.rm(file, { force: true }, () => {}), 60000).unref?.();
+    }
 }));
 // Tiện cho Edge Function: không cần MCP client trong Deno.
 api.get("/connections/:id/tools", wrap(async (req, res) => {
