@@ -90,6 +90,7 @@ const pub = (c) => {
         lastPushAt: pushState.get(c.id)?.lastPushAt || null,
         lastPushError: pushState.get(c.id)?.lastPushError || null,
         fileProcessing: pushState.get(c.id)?.fileProcessing || null,
+        listener: listenerHealth(c.id),
     };
 };
 function freePort() {
@@ -382,18 +383,60 @@ async function postWebhook(payload) {
 }
 const msgKey = (m) => String(m.msgId || m.id || m.cliMsgId || `${m.threadId}:${m.timestamp || m.ts}:${m._cursor}`);
 
+// ---------- Canh kết nối nghe tin ----------
+// javis-zalo tự kết nối lại, nhưng phiên có thể bị đẩy ra (Zalo Web/PC mở nick ở nơi khác) hoặc kẹt.
+// Mất kết nối liên tục quá LISTENER_DOWN_MS → khởi động lại MCP của nick đó (tối đa 1 lần/10 phút).
+const LISTENER_DOWN_MS = Number(process.env.LISTENER_DOWN_MS || 180_000);
+const listenerState = new Map(); // id -> {connected, downSince, lastChangeAt, restarts:[], lastRestartAt, events:[]}
+function listenerEvent(ls, text) { ls.events.unshift({ at: new Date().toISOString(), text }); ls.events.length = Math.min(ls.events.length, 10); }
+function watchListener(c, rt, sync) {
+    if (!sync || typeof sync.connected !== "boolean") return;
+    const ls = listenerState.get(c.id) || { connected: null, downSince: null, restarts: [], events: [] };
+    listenerState.set(c.id, ls);
+    const now = Date.now();
+    if (sync.connected !== ls.connected) {
+        listenerEvent(ls, sync.connected ? "Đã kết nối nghe tin Zalo" : "Mất kết nối nghe tin Zalo");
+        ls.connected = sync.connected; ls.lastChangeAt = new Date(now).toISOString();
+        ls.downSince = sync.connected ? null : now;
+    }
+    if (!sync.connected && ls.downSince && now - ls.downSince > LISTENER_DOWN_MS && (!ls.lastRestartAt || now - ls.lastRestartAt > 600_000)) {
+        ls.lastRestartAt = now; ls.restarts.push(new Date(now).toISOString()); ls.restarts = ls.restarts.slice(-10);
+        listenerEvent(ls, `Mất kết nối ${Math.round((now - ls.downSince) / 60000)} phút → tự khởi động lại`);
+        console.error(`[watchdog ${c.id}] mất kết nối nghe tin > ${LISTENER_DOWN_MS / 1000}s, khởi động lại MCP`);
+        ls.downSince = now;
+        stopMcp(c.id).then(() => { const fresh = findConn(c.id); if (fresh) startMcp(fresh); });
+    }
+}
+function listenerHealth(id) {
+    const ls = listenerState.get(id), st = pushState.get(id);
+    return {
+        connected: ls?.connected ?? null,
+        downSince: ls?.downSince ? new Date(ls.downSince).toISOString() : null,
+        lastChangeAt: ls?.lastChangeAt || null,
+        lastPollAt: st?.lastPollAt ? new Date(st.lastPollAt).toISOString() : null,
+        lastMessageAt: st?.lastMessageAt || null,
+        autoRestarts: ls?.restarts || [],
+        events: ls?.events || [],
+    };
+}
+
 async function pushTick(c) {
     const rt = procs.get(c.id);
     if (!rt?.ready || c.push === false) return;
     const st = pushState.get(c.id) || { since: 0, seen: new Set(), busy: false };
     pushState.set(c.id, st);
-    if (st.busy) return;
+    // Lượt trước treo (tải tệp/MCP không trả lời) quá 2 phút → giải phóng, ghi lỗi, không để kẹt mãi.
+    if (st.busy && Date.now() - (st.busySince || 0) < 120_000) return;
+    if (st.busy) { st.lastPushError = "Lượt đẩy tin trước bị treo > 2 phút; đã giải phóng"; console.error(`[push ${c.id}] ${st.lastPushError}`); }
     st.busy = true;
+    st.busySince = Date.now();
     try {
         const r = await mcpForward(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "zalo_get_messages", arguments: { since: st.since, limit: 100 } } });
         const text = r?.result?.content?.find((x) => x.type === "text")?.text;
-        if (!text || r?.result?.isError) return;
+        if (!text || r?.result?.isError) { st.lastPushError = `Đọc tin từ MCP lỗi: ${String(text || r?.error?.message || "không có phản hồi").slice(0, 200)}`; return; }
         const data = JSON.parse(text);
+        st.lastPollAt = Date.now();
+        watchListener(c, rt, data.sync);
         // MCP vừa khởi động lại thì cursor quay về 0 — đọc lại từ đầu, chống trùng bằng msgId.
         if (typeof data.cursor === "number" && data.cursor < st.since) { st.since = 0; return; }
         const fresh = (data.messages || []).filter((m) => !st.seen.has(msgKey(m)));
@@ -411,6 +454,7 @@ async function pushTick(c) {
             }
             if (st.seen.size > 2000) st.seen = new Set([...st.seen].slice(-1000));
             st.lastPushAt = new Date().toISOString();
+            st.lastMessageAt = st.lastPushAt;
         }
         st.lastPushError = null;
         if (typeof data.cursor === "number" && batch.length === fresh.length) st.since = data.cursor;
@@ -451,12 +495,12 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.7.0",
+        version: "1.8.0",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
-        mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d || null }; }),
+        mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; const l = listenerHealth(c.id); return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d || null, listener: { connected: l.connected, downSince: l.downSince, lastPollAt: l.lastPollAt, lastMessageAt: l.lastMessageAt, autoRestarts: l.autoRestarts.length, lastEvent: l.events[0] || null } }; }),
         push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, error: states.find((x) => x.lastPushError)?.lastPushError || null }
             : { enabled: false, reason: !WEBHOOK_URL ? "thiếu FINE_WEBHOOK_URL" : "FINE_WEBHOOK_SECRET ngắn hơn 32 ký tự" },
     });
