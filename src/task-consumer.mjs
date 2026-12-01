@@ -18,6 +18,7 @@ export function taskTarget(env = process.env) {
 
 export function createTaskConsumer({ secret, target, fetcher = fetch, onError = () => {}, maxRunning = 2, maxActive = 20 }) {
     const active = new Map();
+    const rerun = new Set();
     const queue = [];
     let running = 0;
     const drain = () => {
@@ -30,13 +31,18 @@ export function createTaskConsumer({ secret, target, fetcher = fetch, onError = 
                 const response = await fetcher(target, { method: "POST", headers: { "content-type": "application/json", "x-fine-timestamp": timestamp, "x-fine-signature": `sha256=${signature}` }, body, redirect: "manual" });
                 if (!response.ok || !response.body) throw new Error(`FINE từ chối nhiệm vụ (${response.status})`);
                 for await (const _chunk of response.body) { /* chỉ đọc cho hết, không ghi nội dung riêng ra log */ }
-            })().catch((e) => onError(e)).finally(() => { active.delete(key); running--; resolve(); drain(); });
+            })().catch((e) => onError(e)).finally(() => {
+                active.delete(key); running--; resolve();
+                if (rerun.delete(key)) { let r2; const d2 = new Promise((r) => { r2 = r; }); active.set(key, d2); queue.push({ key, input, resolve: r2 }); }
+                drain();
+            });
         }
     };
     return {
         enqueue(input) {
-            const key = `${input.owner}:${input.connectionId}`;
-            if (active.has(key)) return false;
+            const key = taskKey(input);
+            // Đang chạy cùng loại: đánh dấu chạy lại một lượt khi xong, để việc mới xếp sau không bị bỏ.
+            if (active.has(key)) { rerun.add(key); return false; }
             if (active.size >= maxActive) throw new Error("Bộ chạy nhiệm vụ đang bận");
             let resolve; const done = new Promise((r) => { resolve = r; });
             active.set(key, done); queue.push({ key, input, resolve }); drain(); return true;
@@ -49,5 +55,17 @@ export function createTaskConsumer({ secret, target, fetcher = fetch, onError = 
 export function parseTaskInput(body) {
     const input = typeof body === "string" ? JSON.parse(body) : body;
     if (!/^[a-f0-9-]{36}$/i.test(input?.owner ?? "") || typeof input.connectionId !== "string" || !input.connectionId || input.connectionId.length > 200) throw new Error("Nhiệm vụ không hợp lệ");
-    return { owner: input.owner, connectionId: input.connectionId };
+    // FINE chọn loại việc: chat sâu chạy nền (chatDeep), một nhiệm vụ cụ thể (taskId) hoặc đối soát (reconcileOnly).
+    // Trước 1.8.4 các trường này bị bỏ nên mọi lượt đánh thức đều chạy hàng sản phẩm, chat sâu nằm chờ mãi.
+    const out = { owner: input.owner, connectionId: input.connectionId };
+    if (input.chatDeep === true) out.chatDeep = true;
+    if (input.reconcileOnly === true) out.reconcileOnly = true;
+    if (typeof input.taskId === "string" && /^[a-f0-9-]{36}$/i.test(input.taskId)) out.taskId = input.taskId;
+    return out;
+}
+
+/** Khoá chống trùng: mỗi nick một lượt cho từng loại việc, để chat sâu không bị lượt sản phẩm nuốt mất. */
+export function taskKey(input) {
+    const mode = input.chatDeep ? "deep" : input.reconcileOnly ? "reconcile" : input.taskId ? `task:${input.taskId}` : "product";
+    return `${input.owner}:${input.connectionId}:${mode}`;
 }

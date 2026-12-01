@@ -20,12 +20,37 @@ test("ký HMAC đúng chuẩn webhook, đọc hết luồng, chống trùng theo
   const c = createTaskConsumer({ secret: "s", target: "https://fineai.vn/api/public/jobs/fine-zalo-task", fetcher });
   assert.equal(c.enqueue({ owner, connectionId: "z1" }), true);
   assert.equal(c.enqueue({ owner, connectionId: "z1" }), false);
-  release(); await c.idle();
-  assert.equal(seen.length, 1);
+  release(); await c.idle(); await c.idle();
+  // Lượt trùng lúc đang chạy không mất: chạy thêm đúng 1 lượt sau khi xong (việc mới xếp sau vẫn được xử lý).
+  assert.equal(seen.length, 2);
   assert.equal(c.enqueue({ owner, connectionId: "z1" }), true);
   await c.idle();
 });
 test("từ chối đầu vào sai", () => {
   assert.throws(() => parseTaskInput({ owner: "x", connectionId: "z" }));
   assert.deepEqual(parseTaskInput({ owner, connectionId: "z1", extra: 1 }), { owner, connectionId: "z1" });
+});
+
+import { taskKey } from "../src/task-consumer.mjs";
+
+test("giữ chatDeep/taskId/reconcileOnly khi chuyển cho FINE", () => {
+    const owner = "11111111-1111-1111-1111-111111111111";
+    assert.deepEqual(parseTaskInput({ owner, connectionId: "c", chatDeep: true }), { owner, connectionId: "c", chatDeep: true });
+    assert.deepEqual(parseTaskInput({ owner, connectionId: "c", taskId: "22222222-2222-2222-2222-222222222222" }).taskId, "22222222-2222-2222-2222-222222222222");
+    assert.equal(parseTaskInput({ owner, connectionId: "c", taskId: "x; drop" }).taskId, undefined);
+});
+
+test("chat sâu không bị lượt sản phẩm cùng nick nuốt mất", async () => {
+    const owner = "11111111-1111-1111-1111-111111111111";
+    assert.notEqual(taskKey({ owner, connectionId: "c" }), taskKey({ owner, connectionId: "c", chatDeep: true }));
+    const bodies = []; let release;
+    const gate = new Promise((r) => { release = r; });
+    const fetcher = async (_u, init) => { bodies.push(JSON.parse(init.body)); await gate; return { ok: true, body: (async function* () {})() }; };
+    const c = createTaskConsumer({ secret: "s", target: "https://x/t", fetcher });
+    assert.equal(c.enqueue({ owner, connectionId: "c" }), true);
+    assert.equal(c.enqueue({ owner, connectionId: "c", chatDeep: true }), true);
+    assert.equal(c.enqueue({ owner, connectionId: "c", chatDeep: true }), false); // đang chạy → hẹn chạy lại 1 lượt
+    release(); await c.idle(); await c.idle();
+    assert.equal(bodies.filter((b) => b.chatDeep).length, 2);
+    assert.equal(bodies.filter((b) => !b.chatDeep).length, 1);
 });

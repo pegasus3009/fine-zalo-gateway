@@ -13,6 +13,13 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+
+## v1.8.4 — chuyển đúng loại việc cho FINE (chat sâu chạy nền)
+
+`POST /tasks` trước đây bỏ các trường `chatDeep`, `taskId`, `reconcileOnly`, nên mọi lượt đánh thức đều chạy hàng sản phẩm và câu trả lời sâu
+(bot đã nhắn "Em đang tra/soạn…") nằm chờ mãi. Từ 1.8.4 gateway giữ các trường này, chống trùng theo từng loại việc,
+và lượt trùng đến lúc đang chạy được chạy thêm một lần sau khi xong.
+
 ## v1.8.3 — /health cho FINE có id và giờ đẩy tin từng nick
 
 Gọi `/health` kèm `Authorization: Bearer GATEWAY_SECRET` thì mỗi mục `mcp[]` có thêm `id` và `push {lastPushAt, cursor, error}`,
