@@ -11,6 +11,14 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 ```
 
 
+
+## v1.8.2 — đi đường IPv6 khi IPv4 của VPS không ra được Zalo
+
+Trên VPS, `curl -4 https://wpa.chat.zalo.me` có lúc timeout trong khi `curl -6` vẫn được. MCP khi đó báo "Not logged in" (lỗi mạng `fetch failed`).
+- docker-compose thêm mạng `egress6` (bật IPv6) cho `zalo-gateway`.
+- Container có IPv6 thì ưu tiên IPv6 và thử song song hai đường (happy eyeballs, 1,5 giây mỗi đường), áp dụng cho cả tiến trình javis-zalo.
+- `GET /net-check`: thử kết nối máy chủ Zalo qua IPv4 và IPv6 từ trong container (kết quả giữ 60 giây).
+
 ## v1.8.1 — sửa đẩy tin kẹt sau khi MCP chạy lại
 
 Bộ đệm tin nằm trong tiến trình MCP. Khi MCP chạy lại (đăng nhập lại, crash, watchdog), con trỏ bộ đệm đánh số lại từ 1,

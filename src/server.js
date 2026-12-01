@@ -9,6 +9,8 @@
 //    và /mcp/:id (token riêng từng kết nối, dành cho Claude/MCP client), có lọc tool theo mức quyền.
 
 import { syncPushCursor } from "./push-cursor.mjs";
+import { netCheck, hasGlobalIpv6 } from "./net-check.mjs";
+import net from "node:net";
 import express from "express";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -21,7 +23,14 @@ import { loadImage, loadFile } from "./send-image.mjs";
 import { createTaskConsumer, parseTaskInput, taskTarget } from "./task-consumer.mjs";
 import { pruneZaloFileCache } from "../fine-zalo-files/gateway-files.mjs";
 
-dns.setDefaultResultOrder("ipv4first");
+// IPv4 của VPS có lúc không ra được máy chủ Zalo (timeout) trong khi IPv6 vẫn được.
+// Container có IPv6 thì để thứ tự DNS gốc + "happy eyeballs" (thử song song v6/v4, đường nào thông dùng đường đó);
+// không có IPv6 thì giữ ipv4first như cũ. Tiến trình con (javis-zalo) nhận cùng cấu hình qua NODE_OPTIONS.
+const HAS_V6 = hasGlobalIpv6();
+dns.setDefaultResultOrder(process.env.DNS_ORDER || (HAS_V6 ? "ipv6first" : "ipv4first"));
+net.setDefaultAutoSelectFamily(true);
+net.setDefaultAutoSelectFamilyAttemptTimeout(Number(process.env.FAMILY_ATTEMPT_MS || 1500));
+const CHILD_NODE_OPTIONS = [process.env.NODE_OPTIONS || "", `--dns-result-order=${process.env.DNS_ORDER || (HAS_V6 ? "ipv6first" : "ipv4first")}`, "--network-family-autoselection", `--network-family-autoselection-attempt-timeout=${Number(process.env.FAMILY_ATTEMPT_MS || 1500)}`].filter(Boolean).join(" ");
 
 const PORT = Number(process.env.PORT) || 8080;
 const SECRET = process.env.GATEWAY_SECRET || "";
@@ -109,7 +118,7 @@ function startMcp(c) {
     rt.ready = false;
     rt.startedAt = Date.now();
     const child = spawn(BIN, ["mcp", "start", "--http", String(c.port), "--auth", c.token], {
-        env: { ...process.env, HOME: c.home, USERPROFILE: c.home },
+        env: { ...process.env, HOME: c.home, USERPROFILE: c.home, NODE_OPTIONS: CHILD_NODE_OPTIONS },
         stdio: ["ignore", "ignore", "pipe"],
     });
     rt.child = child;
@@ -149,7 +158,7 @@ function zaloRoot() {
 function diagnose(c, rt) {
     rt.diagnosing = true;
     const child = spawn(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), "diagnose.mjs"), zaloRoot()], {
-        env: { ...process.env, HOME: c.home, USERPROFILE: c.home },
+        env: { ...process.env, HOME: c.home, USERPROFILE: c.home, NODE_OPTIONS: CHILD_NODE_OPTIONS },
         stdio: ["ignore", "pipe", "ignore"],
     });
     let out = "";
@@ -208,7 +217,7 @@ function startLogin({ label, owner, reloginId = null, permission = null }) {
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     const sess = { sid, id, state: "starting", qr: "", error: "", home, label: (label || "").slice(0, 60), owner: owner || null, ts: Date.now(), reloginId, permission: PERMISSIONS.includes(permission) ? permission : null };
     const child = spawn(BIN, ["login", "--json"], {
-        env: { ...process.env, HOME: home, USERPROFILE: home },
+        env: { ...process.env, HOME: home, USERPROFILE: home, NODE_OPTIONS: CHILD_NODE_OPTIONS },
         stdio: ["ignore", "pipe", "pipe"],
     });
     sess.child = child;
@@ -494,11 +503,14 @@ function safeEq(a, b) {
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 // Chỉ lộ thông tin chẩn đoán, không lộ secret: có bật đẩy tin không, đẩy về host nào, lỗi gần nhất.
+// Kiểm tra đường ra máy chủ Zalo qua IPv4/IPv6 (kết quả giữ 60s, không lộ dữ liệu nick).
+app.get("/net-check", async (_req, res) => { res.json(await netCheck()); });
+
 app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.8.1",
+        version: "1.8.2",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,

@@ -24,6 +24,8 @@ services:
     networks:
       - default
       - files-internal
+      # IPv4 của VPS có lúc không ra được máy chủ Zalo; mạng này cho container thêm đường IPv6.
+      - egress6
     depends_on:
       - zalo-file-processor
 
@@ -63,3 +65,9 @@ volumes:
 networks:
   files-internal:
     internal: true
+  egress6:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.31.66.0/24
+        - subnet: fd4e:f1e0:66::/64
