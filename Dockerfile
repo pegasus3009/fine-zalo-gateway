@@ -2,9 +2,9 @@ FROM node:22-bookworm-slim
 ENV NODE_ENV=production DATA_DIR=/data PORT=8080
 # python3: bộ tải file Zalo (fine-zalo-files) chạy trong gateway; xử lý/OCR ở container riêng.
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
-# javis-zalo ghim theo tag (giống Javis OS). Muốn nâng cấp: đổi tag rồi Deploy lại.
-ARG JAVIS_ZALO=https://codeload.github.com/blogminhquy/javis-zalo/tar.gz/refs/tags/v1.14.0
-RUN npm install -g --omit=dev "$JAVIS_ZALO" && npm cache clean --force
+# javis-zalo v1.14.0 (MIT) đóng gói sẵn trong vendor/ vì kho gốc trên GitHub không còn tải công khai.
+COPY vendor/javis-zalo /opt/javis-zalo
+RUN npm install -g --omit=dev --install-links /opt/javis-zalo && npm cache clean --force
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev && npm cache clean --force
