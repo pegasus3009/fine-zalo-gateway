@@ -8,6 +8,7 @@
 //  - Ra ngoài chỉ qua gateway: /api/* (khoá GATEWAY_SECRET, dành cho Edge Function của FINE)
 //    và /mcp/:id (token riêng từng kết nối, dành cho Claude/MCP client), có lọc tool theo mức quyền.
 
+import { syncPushCursor } from "./push-cursor.mjs";
 import express from "express";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -430,6 +431,8 @@ async function pushTick(c) {
     if (st.busy) { st.lastPushError = "Lượt đẩy tin trước bị treo > 2 phút; đã giải phóng"; console.error(`[push ${c.id}] ${st.lastPushError}`); }
     st.busy = true;
     st.busySince = Date.now();
+    // MCP chạy lại thì bộ đệm mới đánh số lại từ 1 → đọc lại từ 0 (FINE và st.seen chống trùng theo msgId).
+    if (syncPushCursor(st, rt) && st.cursorResets) console.error(`[push ${c.id}] MCP đã khởi động lại; đọc lại bộ đệm từ đầu (lần ${st.cursorResets})`);
     try {
         const r = await mcpForward(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "zalo_get_messages", arguments: { since: st.since, limit: 100 } } });
         const text = r?.result?.content?.find((x) => x.type === "text")?.text;
@@ -495,13 +498,13 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.8.0",
+        version: "1.8.1",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
         mcp: conns.map((c) => { const p = pub(c); const d = procs.get(c.id)?.diagnosis; const l = listenerHealth(c.id); return { status: p.status, error: p.lastError ? String(p.lastError).slice(0, 200) : null, diagnosis: d || null, listener: { connected: l.connected, downSince: l.downSince, lastPollAt: l.lastPollAt, lastMessageAt: l.lastMessageAt, autoRestarts: l.autoRestarts.length, lastEvent: l.events[0] || null } }; }),
-        push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, error: states.find((x) => x.lastPushError)?.lastPushError || null }
+        push: PUSH_ON ? { enabled: true, target: new URL(WEBHOOK_URL).host, lastPushAt: states.map((x) => x.lastPushAt).filter(Boolean).sort().pop() || null, cursor: states.map((x) => x.since ?? null), cursorResets: states.reduce((n, x) => n + (x.cursorResets || 0), 0), mcpStartedAt: states.map((x) => (x.mcpStartedAt ? new Date(x.mcpStartedAt).toISOString() : null)), error: states.find((x) => x.lastPushError)?.lastPushError || null }
             : { enabled: false, reason: !WEBHOOK_URL ? "thiếu FINE_WEBHOOK_URL" : "FINE_WEBHOOK_SECRET ngắn hơn 32 ký tự" },
     });
 });

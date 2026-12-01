@@ -10,6 +10,14 @@ FINE AI (Lovable) ──► Supabase Edge Function "zalo-gateway" ──HTTPS + 
 Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/<id> ─┘      └─► javis-zalo mcp (mỗi nick 1 tiến trình)
 ```
 
+
+## v1.8.1 — sửa đẩy tin kẹt sau khi MCP chạy lại
+
+Bộ đệm tin nằm trong tiến trình MCP. Khi MCP chạy lại (đăng nhập lại, crash, watchdog), con trỏ bộ đệm đánh số lại từ 1,
+nhưng vòng đẩy tin vẫn đọc từ con trỏ cũ nên không thấy tin mới: FINE chỉ còn nhận qua kéo 1 phút/lần (trễ 10–90 giây).
+Từ 1.8.1 con trỏ gắn với lần khởi động MCP; khởi động lại thì đọc lại từ đầu (chống trùng theo msgId).
+`/health` → `push.cursor`, `push.cursorResets`, `push.mcpStartedAt`.
+
 ## Cài trên Hostinger (không dùng Terminal)
 
 1. **Trỏ tên miền**: ở DNS của fineai.vn, tạo bản ghi `A`, tên `zalo`, giá trị = IP VPS.
