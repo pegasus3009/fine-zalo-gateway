@@ -90,3 +90,7 @@ Body: `{ "threadId": "...", "threadType": 0|1, "contentBase64": "<base64 hoặc 
 ### Gửi tệp kết quả vào Zalo (v1.6.0)
 `POST /api/connections/:id/send-file` — body `{ threadId, threadType, fileName: "Slide giao ban.pptx", contentBase64 | url (https), caption }`.
 Cho phép pdf, docx/doc, xlsx/xls, pptx/ppt, csv, txt, md, ảnh, zip; tối đa 25MB. Ghi tạm vào outbox riêng của tài khoản, gọi `zalo_send_file` (cần Toàn quyền), xoá sau 2 phút.
+
+### Bộ chạy nhiệm vụ sản phẩm của FINE (v1.7.0)
+`POST /tasks` (Bearer GATEWAY_SECRET, body `{owner, connectionId}`) → 202 ngay; gateway giữ kết nối tới `FINE_TASK_URL` (mặc định suy từ `FINE_WEBHOOK_URL`: `/api/public/jobs/fine-zalo-task`, ký HMAC như webhook) cho tới khi FINE tạo xong ảnh/slide/tài liệu. Tối đa 2 chạy, 20 chờ, mỗi nick 1 kết nối. Trạng thái xem ở `/health` → `tasks`.
+Trong FINE đặt `ZALO_TASK_WORKER_URL=https://zalo.fineai.vn` — không cần container hay cấu hình Caddy riêng.

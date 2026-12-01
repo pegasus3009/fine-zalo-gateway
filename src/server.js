@@ -17,6 +17,7 @@ import dns from "node:dns";
 import { prepareGatewayMessage, acknowledgeGatewayFiles, gatewayFile } from "./file-messages.mjs";
 import { receiveZaloFile } from "../fine-zalo-files/gateway-files.mjs";
 import { loadImage, loadFile } from "./send-image.mjs";
+import { createTaskConsumer, parseTaskInput, taskTarget } from "./task-consumer.mjs";
 import { pruneZaloFileCache } from "../fine-zalo-files/gateway-files.mjs";
 
 dns.setDefaultResultOrder("ipv4first");
@@ -450,7 +451,8 @@ app.get("/health", (_req, res) => {
     const states = [...pushState.values()];
     res.json({
         ok: true,
-        version: "1.6.0",
+        version: "1.7.0",
+        tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
         // Trạng thái từng nick (không lộ tên/owner): giúp chẩn đoán khi MCP không lên.
@@ -615,6 +617,19 @@ api.post("/connections/:id/call", wrap(async (req, res) => {
 }));
 app.use("/api", api);
 
+// --- Bộ chạy nhiệm vụ sản phẩm (ảnh/slide/tài liệu) cho FINE: POST /tasks, Bearer GATEWAY_SECRET ---
+let taskConsumer = null, taskError = null;
+try {
+    taskConsumer = createTaskConsumer({ secret: SECRET, target: taskTarget(), onError: (e) => { taskError = { at: new Date().toISOString(), message: String(e?.message || e).slice(0, 200) }; console.error("[tasks] gián đoạn; FINE giữ tiến độ, không tự gọi AI lại:", taskError.message); } });
+} catch (e) { taskError = { at: new Date().toISOString(), message: e.message }; console.error("[tasks]", e.message); }
+app.post("/tasks", (req, res) => {
+    const tok = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    if (!safeEq(tok, SECRET)) return res.status(401).end();
+    if (!taskConsumer) return res.status(503).json({ error: taskError?.message || "Chưa cấu hình bộ chạy nhiệm vụ" });
+    let input; try { input = parseTaskInput(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
+    try { const accepted = taskConsumer.enqueue(input); res.status(202).json({ accepted: true, duplicate: !accepted }); }
+    catch (e) { res.status(503).json({ error: e.message }); }
+});
 // --- MCP công khai cho từng kết nối (Claude, Cursor…): Bearer <token riêng> ---
 app.post("/mcp/:id", wrap(async (req, res) => {
     const c = findConn(req.params.id);
