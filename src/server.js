@@ -10,6 +10,7 @@
 
 import { syncPushCursor } from "./push-cursor.mjs";
 import { netCheck, hasGlobalIpv6 } from "./net-check.mjs";
+import { sanitizeQuote, isQuoteError, isToolErrorLine } from "./quote-safe.mjs";
 import net from "node:net";
 import express from "express";
 import { spawn } from "node:child_process";
@@ -96,6 +97,7 @@ const pub = (c) => {
         permission: c.permission, permissionLabel: PERM_LABEL[c.permission], createdAt: c.createdAt,
         status: rt?.child ? (rt.ready ? "running" : "starting") : rt?.stopping ? "stopped" : rt ? "restarting" : "starting",
         lastError: rt?.lastError || null,
+        lastToolError: rt?.lastToolError && Date.now() - rt.lastToolError.at < 600000 ? { at: new Date(rt.lastToolError.at).toISOString(), text: rt.lastToolError.text } : null,
         push: WEBHOOK_URL ? c.push !== false : false,
         lastPushAt: pushState.get(c.id)?.lastPushAt || null,
         lastPushError: pushState.get(c.id)?.lastPushError || null,
@@ -127,7 +129,9 @@ function startMcp(c) {
         const s = b.toString();
         tail = (tail + s).slice(-2000);
         if (/listening on|MCP server ready|HTTP server started/i.test(s)) { rt.ready = true; rt.lastError = null; }
-        if (/error|fail|đang được dùng|another session/i.test(s)) rt.lastError = s.trim().slice(-300);
+        // Lỗi một lần gọi công cụ ([mcp-tools] …) không làm nick "lỗi": ghi riêng, tự hết sau 10 phút.
+        if (isToolErrorLine(s)) rt.lastToolError = { at: Date.now(), text: s.trim().slice(-300) };
+        else if (/error|fail|đang được dùng|another session/i.test(s)) rt.lastError = s.trim().slice(-300);
         if (/Not logged in/i.test(s) && !rt.diagnosing) diagnose(c, rt);
     });
     child.on("error", (e) => (rt.lastError = `Không chạy được ${BIN}: ${e.message}`));
@@ -513,7 +517,7 @@ app.get("/health", (req, res) => {
     const trusted = SECRET && safeEq((req.headers.authorization || "").replace(/^Bearer\s+/i, ""), SECRET);
     res.json({
         ok: true,
-        version: "1.8.4",
+        version: "1.8.5",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
@@ -674,8 +678,18 @@ api.post("/connections/:id/call", wrap(async (req, res) => {
     const c = connFor(req);
     const { tool, args } = req.body || {};
     if (!tool) throw httpError(400, "Thiếu tool");
-    const r = await mcpHandle(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args || {} } });
-    res.json(r?.error ? { error: r.error } : r?.result || {});
+    // Tin hệ thống (join:/leave:…) không trích dẫn được → gửi thường; trích dẫn lỗi → thử lại một lần không trích dẫn.
+    const safe = sanitizeQuote(tool, args || {});
+    let r = await mcpHandle(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: safe.args } });
+    let unquoted = safe.dropped;
+    if (tool === "zalo_send_message" && safe.args.replyToMsgId != null && (r?.error || r?.result?.isError) && isQuoteError(r)) {
+        const { replyToMsgId: _q, ...plain } = safe.args;
+        r = await mcpHandle(c, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: plain } });
+        unquoted = true;
+    }
+    const out = r?.error ? { error: r.error } : r?.result || {};
+    if (unquoted && !r?.error) out.unquoted = true;
+    res.json(out);
 }));
 app.use("/api", api);
 

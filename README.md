@@ -14,6 +14,12 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+
+## v1.8.5 — không trích dẫn tin hệ thống, lỗi công cụ không làm nick "đỏ"
+
+- `zalo_send_message` với `replyToMsgId` là tin hệ thống (join:/leave:… không có cliMsgId) → bỏ trích dẫn, gửi thường; trích dẫn lỗi → thử lại một lần không trích dẫn (`unquoted: true`).
+- Dòng lỗi `[mcp-tools]` (một lần gọi công cụ) ghi vào `lastToolError` (tự hết sau 10 phút), không còn ghi đè `lastError` của tiến trình MCP.
+
 ## v1.8.4 — chuyển đúng loại việc cho FINE (chat sâu chạy nền)
 
 `POST /tasks` trước đây bỏ các trường `chatDeep`, `taskId`, `reconcileOnly`, nên mọi lượt đánh thức đều chạy hàng sản phẩm và câu trả lời sâu
