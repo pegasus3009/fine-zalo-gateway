@@ -46,6 +46,13 @@ class Handler(BaseHTTPRequestHandler):
         try: self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError): pass
 
+    def do_GET(self):
+        if self.path != '/health': return self.reply(404, {"ok": False})
+        ok = True
+        d = os.environ.get('FINE_FILE_JOB_DIR')
+        if d: ok = os.path.isdir(d) and os.access(d, os.W_OK)
+        self.reply(200 if ok else 503, {"ok": ok, "jobs": bool(d)})
+
     def do_POST(self):
         self.connection.settimeout(15)
         size = self.headers.get("Content-Length", "")

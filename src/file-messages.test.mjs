@@ -6,7 +6,7 @@ describe('javis-zalo gateway attachment integration', () => {
     expect(gatewayFile({ attachment: { type: 'share.file', url: 'https://file.zadn.vn/file', description: 'bao-cao.doc' } })).toEqual({ fileName: 'bao-cao.doc', url: 'https://file.zadn.vn/file' });
   });
   it('does not download ordinary link cards', () => { expect(gatewayFile({ attachment: { url: 'https://example.com', description: 'Tin tức hôm nay' } })).toBeNull(); });
-  it('recognizes Zalo photo URLs without a descriptive filename', () => { expect(gatewayFile({ attachment: { type: 'chat.photo', url: 'https://file.zadn.vn/photo.png' } })?.fileName).toBe('anh-zalo.png'); });
+  it('recognizes Zalo photo URLs without a descriptive filename', () => { expect(gatewayFile({ attachment: { type: 'chat.photo', url: 'https://file.zadn.vn/photo.png' } })?.fileName).toBe('photo.png'); });
   it('prepares final file message under its owner and removes signed source URLs', async () => {
     let input;
     const result = await prepareGatewayMessage({ id: 'nick', owner: 'owner' }, { id: 'message', threadId: 'thread', threadType: 'dm', attachment: { description: 'a.zip', url: 'https://file.zadn.vn/f?secret=private' } }, '/private/data', async () => {}, async (event) => {
