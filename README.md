@@ -15,6 +15,14 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.9.0: tiến độ tệp bền vững (native file jobs) cho FineAI
+
+- Bộ đọc thêm tác vụ tệp lưu tiến độ từng trang/phần (`file_jobs.py`, `native_processor.py`): PDF (kể cả scan OCR), DOC/DOCX, PPTX, ZIP, TXT/MD. Ngắt giữa chừng thì Tiếp tục từ phần chưa xong, Thử lại phần lỗi, Đọc lại từ đầu (cần xác nhận), xuất Markdown/DOCX/PDF.
+- Gateway thêm API `/connections/:id/file-jobs` (bắt buộc đúng chủ) cho trang Tiến độ tệp trên FineAI.
+- Excel (.xlsx) vẫn đi bộ đọc cũ có lọc chữ v1.8.6; tác vụ tệp tải lên từ FineAI cũng dùng đúng bộ lọc đó.
+- Compose thêm volume riêng `zalo-file-jobs:/jobs` và `FINE_FILE_JOB_DIR=/jobs` cho bộ đọc. Giữ nguyên `zalo-data`, tên project, secret.
+- Cập nhật VPS: `git pull && docker compose up -d` (ảnh mới do GitHub Actions build). Tuyệt đối không `docker compose down -v`.
+
 ## v1.8.6: Excel dài chỉ lấy chữ, không từ chối
 
 - Bộ đọc XLSX chỉ lấy chữ: bỏ định dạng, ô và cột trống toàn sheet, sheet ẩn, số thực dài (0.30000000000000004 thành 0.3), gộp dòng lặp liên tiếp.

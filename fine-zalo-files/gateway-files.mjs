@@ -1,3 +1,4 @@
+import { receiveNativeAttachment } from './gateway-jobs.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, open, writeFile, readFile, rm, stat, readdir } from 'node:fs/promises';
@@ -68,6 +69,13 @@ export async function receiveZaloFile(event, file, { stateDir, onState = async (
       ? { fileName: file.fileName, contentBase64: file.contentBase64 }
       : await run('python3', [processor, 'download'], { fileName: file.fileName, url: file.downloadUrl || file.fileUrl || file.url || file.href }, 35000);
     await state('processing');
+    const native = await receiveNativeAttachment(stateDir, event, key, downloaded);
+    if (native) {
+      const { ok: _nativeOk, ...attachment } = native;
+      await writeFile(`${path}.result`, JSON.stringify({ at: Date.now(), attachment }), { mode: 0o600 });
+      await state('done');
+      return { duplicate: false, key, attachment };
+    }
     const body = JSON.stringify(downloaded);
     if (Buffer.byteLength(body) > MAX_OUTPUT) throw new Error('Yêu cầu xử lý file vượt 15 MB.');
     const response = await fetch('http://zalo-file-processor:8091/process', { method: 'POST', headers: { 'content-type': 'application/json', 'x-file-job': key }, body, signal: AbortSignal.timeout(125000), redirect: 'error' });

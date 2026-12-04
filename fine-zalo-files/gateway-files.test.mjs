@@ -26,9 +26,16 @@ const event = { owner: 'owner-1', connectionId: 'nick-1', msgId: 'msg-1', thread
 
 describe('local gateway file adapter', () => {
   beforeEach(() => { fixture.calls = 0; fixture.failed = false;
-    vi.stubGlobal('fetch', async (_url, request) => {
-      fixture.calls++;
+    vi.stubGlobal('fetch', async (url, request) => {
       const input = JSON.parse(request.body);
+      // Native resumable reader (gateway-jobs.mjs): PDF/DOCX/ZIP/TXT go through /jobs/*.
+      if (String(url).includes('/jobs/')) {
+        const route = String(url).split('/').pop();
+        if (route === 'upload') { fixture.calls++; fixture.name = input.fileName; fixture.bytes = input.contentBase64; return new Response(JSON.stringify({ ok: true, job: { state: 'pending' } })); }
+        if (route === 'status') return new Response(JSON.stringify({ ok: true, job: fixture.failed ? { state: 'failed', error: 'ZIP không hợp lệ.' } : { state: 'done' } }));
+        return new Response(JSON.stringify({ ok: true, fileName: fixture.name, processingState: 'done', extractedText: 'Chữ OCR tiếng Việt', contentBase64: fixture.bytes }));
+      }
+      fixture.calls++;
       return new Response(JSON.stringify(fixture.failed ? { ok: false, error: 'ZIP không hợp lệ.' } : { ok: true, fileName: input.fileName, processingState: 'done', extractedText: 'Chữ OCR tiếng Việt', contentBase64: input.contentBase64 }));
     });
   });
@@ -60,6 +67,16 @@ describe('local gateway file adapter', () => {
       expect(result.attachment.processingState).toBe('error');
       expect(result.attachment.contentBase64).toBeUndefined();
       expect((await receiveZaloFile(event, file, options)).attachment.processingState).toBe('error');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('keeps Excel on the filtered legacy /process reader', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fine-files-test-'));
+    try {
+      const urls = []; const prior = globalThis.fetch;
+      vi.stubGlobal('fetch', async (url, request) => { urls.push(String(url)); return prior(url, request); });
+      const result = await receiveZaloFile(event, { fileName: 'VTVL.xlsx', contentBase64: 'QUJD' }, { stateDir: dir });
+      expect(result.attachment.processingState).toBe('done');
+      expect(urls).toEqual(['http://zalo-file-processor:8091/process']);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('allows only one attachment claim during concurrency', async () => {

@@ -30,6 +30,10 @@ services:
       - zalo-file-processor
 
   zalo-file-processor:
+    environment:
+      FINE_FILE_JOB_DIR: /jobs
+    volumes:
+      - zalo-file-jobs:/jobs
     image: ghcr.io/pegasus3009/fine-zalo-files:latest
     pull_policy: always
     restart: unless-stopped
@@ -59,6 +63,7 @@ services:
       - caddy-data:/data
 
 volumes:
+  zalo-file-jobs:
   zalo-data:
   caddy-data:
 

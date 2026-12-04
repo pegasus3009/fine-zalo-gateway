@@ -1,3 +1,4 @@
+import { installNativeJobs } from "../fine-zalo-files/gateway-jobs.mjs";
 // FINE Zalo Gateway — chạy javis-zalo (MCP Zalo cá nhân) trên VPS, điều khiển hoàn toàn qua HTTP
 // để FINE AI hiện QR, thêm/xoá tài khoản, đổi quyền ngay trên giao diện. Không cần gõ lệnh.
 //
@@ -517,7 +518,7 @@ app.get("/health", (req, res) => {
     const trusted = SECRET && safeEq((req.headers.authorization || "").replace(/^Bearer\s+/i, ""), SECRET);
     res.json({
         ok: true,
-        version: "1.8.6",
+        version: "1.9.0",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
@@ -543,6 +544,9 @@ function connFor(req) {
     if (!c || (owner && c.owner !== owner)) throw httpError(404, "Không tìm thấy kết nối");
     return c;
 }
+
+// FINE native file-job adapter
+installNativeJobs(api, { connFor, ownerOf, wrap, stateDir: path.join(DATA, "file-journal") });
 
 api.post("/logins", (req, res) => {
     const s = startLogin({ label: req.body?.label, owner: ownerOf(req), permission: req.body?.permission });
