@@ -55,4 +55,15 @@ describe('Current gateway native job adapter', () => {
       expect(s.processor).not.toHaveBeenCalled();
     } finally { await s.clean(); }
   });
+  it('falls back to the legacy reader when the native job store is unavailable', async () => {
+    const s = await setup();
+    try {
+      const processor = vi.fn(async () => { throw Object.assign(new Error('Thư mục tiến độ /jobs chưa ghi được'), { status: 503 }); });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const event = { owner: 'owner', connectionId: 'c', threadId: '123' };
+      expect(await receiveNativeAttachment(s.stateDir, event, 'b'.repeat(64), { fileName: 'MẪU ĐĂNG KÝ.doc', contentBase64: 'QUJD' }, processor)).toBeNull();
+      expect(processor).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+    } finally { await s.clean(); }
+  });
 });

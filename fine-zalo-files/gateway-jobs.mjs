@@ -45,7 +45,12 @@ export async function receiveNativeAttachment(stateDir, event, key, downloaded, 
   // Excel stays on processor.py (v1.8.6 text filter): fast, no resumable job needed.
   if (!/\.(doc|docx|pdf|pptx|zip|txt|md)$/i.test(downloaded.fileName || '')) return null;
   await bindNativeJob(stateDir, { key, owner: event.owner, connectionId: event.connectionId, threadId: event.threadId, fileName: downloaded.fileName });
-  await processor(key, 'upload', downloaded);
+  try { await processor(key, 'upload', downloaded); }
+  catch (error) {
+    // Bộ đọc bền vững chưa sẵn sàng (volume /jobs, cấu hình): đọc bằng bộ đọc cũ thay vì báo lỗi tệp.
+    console.warn('native file job unavailable, using legacy reader', error?.status || '');
+    return null;
+  }
   const until = Date.now() + 120000;
   while (Date.now() < until) {
     const response = await processor(key, 'status');

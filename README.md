@@ -15,6 +15,12 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.9.2: sửa lỗi "Yêu cầu tác vụ tệp không hợp lệ" với .doc/.docx/.pdf
+
+- Nguyên nhân: volume `zalo-file-jobs` được tạo khi ảnh bộ đọc còn cũ nên thư mục `/jobs` thuộc root, bộ đọc (UID 65534) không ghi được, mọi tệp Word/PDF gửi qua Zalo đều lỗi.
+- Compose thêm bước `zalo-file-jobs-init` chạy 1 lần, chỉnh quyền `/jobs` rồi thoát (không mạng, không đụng `zalo-data`).
+- Bộ đọc báo rõ 503 khi `/jobs` không ghi được; gateway khi đó tự dùng bộ đọc cũ, tệp vẫn được đọc.
+
 ## v1.9.1: healthcheck bộ đọc tệp
 
 - Bộ đọc có `GET /health`: báo 503 khi thư mục tiến độ `/jobs` không ghi được. Compose kiểm tra mỗi 30 giây, Docker hiện trạng thái healthy/unhealthy.

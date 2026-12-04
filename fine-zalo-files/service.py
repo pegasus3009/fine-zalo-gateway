@@ -96,6 +96,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(202, {'ok': True, 'started': start_job(key, action), 'job': status}); return
             except FileError as error:
                 self.reply(400, {'ok': False, 'error': str(error)}); return
+            except OSError:
+                # Thường do volume /jobs thuộc root (tạo từ ảnh cũ): gateway sẽ dùng bộ đọc cũ.
+                self.reply(503, {'ok': False, 'error': 'Thư mục tiến độ /jobs chưa ghi được; dùng bộ đọc thường.'}); return
             except Exception:
                 self.reply(400, {'ok': False, 'error': 'Yêu cầu tác vụ tệp không hợp lệ.'}); return
         if not slots.acquire(blocking=False):

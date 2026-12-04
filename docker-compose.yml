@@ -29,7 +29,22 @@ services:
     depends_on:
       - zalo-file-processor
 
+  # Volume zalo-file-jobs có thể đã được tạo bởi ảnh cũ (chủ sở hữu root). Bước này chỉnh quyền 1 lần
+  # rồi thoát; không mạng, không đụng zalo-data.
+  zalo-file-jobs-init:
+    image: ghcr.io/pegasus3009/fine-zalo-files:latest
+    pull_policy: always
+    user: "0:0"
+    entrypoint: ["sh", "-c", "chown 65534:65534 /jobs && chmod 700 /jobs"]
+    volumes:
+      - zalo-file-jobs:/jobs
+    network_mode: none
+    restart: "no"
+
   zalo-file-processor:
+    depends_on:
+      zalo-file-jobs-init:
+        condition: service_completed_successfully
     environment:
       FINE_FILE_JOB_DIR: /jobs
     volumes:
