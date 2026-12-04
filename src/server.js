@@ -517,7 +517,7 @@ app.get("/health", (req, res) => {
     const trusted = SECRET && safeEq((req.headers.authorization || "").replace(/^Bearer\s+/i, ""), SECRET);
     res.json({
         ok: true,
-        version: "1.8.5",
+        version: "1.8.6",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,

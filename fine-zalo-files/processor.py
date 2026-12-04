@@ -201,48 +201,130 @@ def col_index(ref):
         n = n * 26 + (ord(ch.upper()) - 64)
     return max(n - 1, 0)
 
+def cell_number(value):
+    """Rút gọn số thực dài do Excel lưu (0.30000000000000004 -> 0.3); giữ nguyên chữ."""
+    if not re.fullmatch(r"-?\d+\.\d{7,}(?:[eE][-+]?\d+)?|-?\d+(?:\.\d+)?[eE][-+]?\d+", value):
+        return value
+    try:
+        number = float(value)
+    except ValueError:
+        return value
+    return str(int(number)) if number.is_integer() and abs(number) < 1e15 else f"{number:.10g}"
+
+def xlsx_rows(root, ns, shared):
+    """Mỗi dòng là dict cột -> chữ, không đệm ô trống."""
+    for row in root.iter(ns + "row"):
+        cells, nxt = {}, 0
+        for c in row.iter(ns + "c"):
+            kind, v = c.get("t"), c.find(ns + "v")
+            if kind == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(shared):
+                val = shared[int(v.text)]
+            elif kind == "inlineStr":
+                val = "".join(t.text or "" for t in c.iter(ns + "t"))
+            else:
+                val = v.text if v is not None and v.text else ""
+                if kind in (None, "n"):
+                    val = cell_number(val)
+            col = col_index(c.get("r", "")) if c.get("r") else nxt
+            nxt = col + 1
+            val = re.sub(r"\s+", " ", val).strip()
+            if val:
+                cells[col] = val
+        if cells:
+            yield cells
+
+def xlsx_sheet_lines(rows):
+    """Bỏ cột trống toàn sheet, gộp dòng lặp liên tiếp; trả các dòng TSV đã lọc."""
+    used = sorted({col for row in rows for col in row})
+    lines, last, repeat = [], None, 0
+    for row in rows:
+        line = "\t".join(row.get(col, "") for col in used).rstrip("\t")
+        if line == last:
+            repeat += 1
+            continue
+        if repeat:
+            lines.append(f"(lặp lại dòng trên {repeat} lần)")
+            repeat = 0
+        lines.append(line)
+        last = line
+    if repeat:
+        lines.append(f"(lặp lại dòng trên {repeat} lần)")
+    return lines
+
+def fit_sheets(sheets, budget):
+    """Bảng vẫn quá dài sau khi lọc: giữ phần đầu (tiêu đề) và phần cuối mỗi sheet, ghi rõ dòng đã lược."""
+    total = sum(len(t) + 1 for _, lines in sheets for t in lines)
+    if total <= budget:
+        return sheets, []
+    out, notes = [], []
+    for name, lines in sheets:
+        size = sum(len(t) + 1 for t in lines)
+        share = max(2000, int(budget * size / total))
+        if size <= share:
+            out.append((name, lines))
+            continue
+        head, tail, used = [], [], 0
+        for line in lines:
+            if used + len(line) + 1 > share * 0.8:
+                break
+            head.append(line)
+            used += len(line) + 1
+        for line in reversed(lines[len(head):]):
+            if used + len(line) + 1 > share:
+                break
+            tail.insert(0, line)
+            used += len(line) + 1
+        cut = len(lines) - len(head) - len(tail)
+        if cut > 0:
+            first = len(head) + 1
+            notes.append(f"sheet \"{name}\": lược {cut}/{len(lines)} dòng (dòng {first}-{first + cut - 1} sau khi lọc)")
+            out.append((name, head + [f"[... đã lược {cut} dòng ở giữa do bảng quá dài; hỏi theo tên/mã để em đọc đoạn đó ...]"] + tail))
+        else:
+            out.append((name, lines))
+    return out, notes
+
 def xlsx_text(data):
-    """Đọc XLSX thuần Python (không macro, không công thức tính lại): mỗi sheet thành bảng TSV."""
+    """Đọc XLSX thuần Python, chỉ lấy chữ: bỏ định dạng, ô và cột trống, sheet ẩn, số thực dài, dòng lặp."""
     files = dict(checked_zip(data, office=True))
     ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     rns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
     shared = []
     sst = safe_xml(files, "xl/sharedStrings.xml")
     if sst is not None:
-        shared = ["".join(t.text or "" for t in si.iter(ns + "t")) for si in sst.iter(ns + "si")]
+        shared = [re.sub(r"\s+", " ", "".join(t.text or "" for t in si.iter(ns + "t"))).strip() for si in sst.iter(ns + "si")]
     wb = safe_xml(files, "xl/workbook.xml")
     if wb is None:
         raise FileError("XLSX không có workbook.")
     rels = safe_xml(files, "xl/_rels/workbook.xml.rels")
     relmap = {r.get("Id"): r.get("Target", "") for r in (rels if rels is not None else [])}
-    out = []
+    sheets, hidden, raw = [], [], 0
     for sheet in wb.iter(ns + "sheet"):
+        name = sheet.get("name") or "Sheet"
+        if sheet.get("state") in ("hidden", "veryHidden"):
+            hidden.append(name)
+            continue
         target = relmap.get(sheet.get(rns + "id"), "")
         path = target.lstrip("/") if target.startswith("/") else "xl/" + target
         root = safe_xml(files, path)
         if root is None:
             continue
-        lines = []
-        for row in root.iter(ns + "row"):
-            cells = []
-            for c in row.iter(ns + "c"):
-                kind, v = c.get("t"), c.find(ns + "v")
-                if kind == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(shared):
-                    val = shared[int(v.text)]
-                elif kind == "inlineStr":
-                    val = "".join(t.text or "" for t in c.iter(ns + "t"))
-                else:
-                    val = v.text if v is not None and v.text else ""
-                col = col_index(c.get("r", "")) if c.get("r") else len(cells)
-                while len(cells) < col:
-                    cells.append("")
-                cells.append(val.replace("\t", " ").replace("\r", " ").replace("\n", " "))
-            if any(x.strip() for x in cells):
-                lines.append("\t".join(cells).rstrip())
-            if sum(len(x) for x in lines) > MAX_TEXT:
-                raise FileError("Bảng tính vượt 500.000 ký tự; không tự cắt.")
-        out.append("## " + (sheet.get("name") or "Sheet") + "\n" + "\n".join(lines))
-    return bounded_text("\n\n".join(out))
+        rows = list(xlsx_rows(root, ns, shared))
+        raw += sum(len(v) for row in rows for v in row.values())
+        if raw > MAX_TEXT * 8:
+            raise FileError("Bảng tính quá lớn kể cả khi chỉ lấy chữ (trên 4 triệu ký tự); anh tách sheet cần xem rồi gửi lại.")
+        lines = xlsx_sheet_lines(rows)
+        if lines:
+            sheets.append((name, lines))
+    if not sheets:
+        raise FileError("File không có văn bản đọc được.")
+    notes = []
+    if hidden:
+        notes.append("bỏ qua sheet ẩn: " + ", ".join(hidden[:10]))
+    sheets, cut = fit_sheets(sheets, MAX_TEXT - 4000)
+    notes += cut
+    head = "[Bảng tính đã lọc chỉ lấy chữ: bỏ định dạng, ô/cột trống, dòng lặp" + ("; " + "; ".join(notes) if notes else "") + "]"
+    body = "\n\n".join("## " + name + "\n" + "\n".join(lines) for name, lines in sheets)
+    return bounded_text(head + "\n\n" + body)
 
 def pptx_text(data):
     files = dict(checked_zip(data, office=True))

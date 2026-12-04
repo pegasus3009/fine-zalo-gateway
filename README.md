@@ -15,6 +15,13 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.8.6: Excel dài chỉ lấy chữ, không từ chối
+
+- Bộ đọc XLSX chỉ lấy chữ: bỏ định dạng, ô và cột trống toàn sheet, sheet ẩn, số thực dài (0.30000000000000004 thành 0.3), gộp dòng lặp liên tiếp.
+- Sau khi lọc vẫn vượt 500.000 ký tự: giữ phần đầu (tiêu đề) và phần cuối mỗi sheet theo tỷ lệ, chèn dòng "[... đã lược N dòng ở giữa ...]" và ghi chú đầu tệp nói rõ sheet nào lược bao nhiêu dòng. Không còn báo lỗi "Bảng tính vượt 500.000 ký tự".
+- Chỉ từ chối khi chữ thô vượt 4 triệu ký tự (gợi ý tách sheet).
+- Cập nhật VPS: `git pull && docker compose up -d --build`.
+
 ## v1.8.5 — không trích dẫn tin hệ thống, lỗi công cụ không làm nick "đỏ"
 
 - `zalo_send_message` với `replyToMsgId` là tin hệ thống (join:/leave:… không có cliMsgId) → bỏ trích dẫn, gửi thường; trích dẫn lỗi → thử lại một lần không trích dẫn (`unquoted: true`).

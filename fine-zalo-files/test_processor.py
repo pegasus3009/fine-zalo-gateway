@@ -194,3 +194,44 @@ class LocalOCRTests(unittest.TestCase):
             with self.assertRaises(p.FileError): p.process("too-many.pdf", out.getvalue())
 
 if __name__ == "__main__": unittest.main()
+def xlsx(sheets, shared=()):
+    """sheets: list of (name, state, rows) where rows are lists of (ref, type, value)."""
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    entries = [("[Content_Types].xml", "<Types/>")]
+    book = "".join(f'<sheet name="{n}" sheetId="{i}" r:id="rId{i}"{f" state=\"{s}\"" if s else ""}/>' for i, (n, s, _) in enumerate(sheets, 1))
+    entries.append(("xl/workbook.xml", f"<workbook {ns}><sheets>{book}</sheets></workbook>"))
+    rels = "".join(f'<Relationship Id="rId{i}" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(sheets) + 1))
+    entries.append(("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>'))
+    if shared:
+        entries.append(("xl/sharedStrings.xml", f"<sst {ns}>" + "".join(f"<si><t>{t}</t></si>" for t in shared) + "</sst>"))
+    for i, (_, _, rows) in enumerate(sheets, 1):
+        body = "".join("<row>" + "".join(f'<c r="{ref}"{f" t=\"{t}\"" if t else ""}><v>{v}</v></c>' for ref, t, v in row) + "</row>" for row in rows)
+        entries.append((f"xl/worksheets/sheet{i}.xml", f"<worksheet {ns}><sheetData>{body}</sheetData></worksheet>"))
+    return archive(entries)
+
+class XlsxFilterTests(unittest.TestCase):
+    def test_only_text_kept_empty_columns_hidden_sheets_and_long_floats_dropped(self):
+        data = xlsx([
+            ("PL1", None, [[("A1", "s", 0), ("Z1", "s", 1)], [("A2", None, "0.30000000000000004"), ("Z2", None, "12")], [("A3", None, "1"), ("Z3", None, "2")], [("A4", None, "1"), ("Z4", None, "2")], [("A5", None, "1"), ("Z5", None, "2")]]),
+            ("DanhMuc", "hidden", [[("A1", "s", 2)]]),
+        ], shared=["Vị trí", "Biên chế", "Bí mật nội bộ"])
+        text = p.xlsx_text(data)
+        self.assertIn("Vị trí\tBiên chế", text)
+        self.assertIn("0.3\t12", text)
+        self.assertIn("(lặp lại dòng trên 2 lần)", text)
+        self.assertIn("bỏ qua sheet ẩn: DanhMuc", text)
+        self.assertNotIn("Bí mật nội bộ", text)
+        self.assertNotIn("\t\t", text)
+
+    def test_long_sheet_is_trimmed_in_the_middle_with_a_clear_note_not_rejected(self):
+        rows = [[("A1", None, "Mã"), ("B1", None, "Tên vị trí")]] + [[(f"A{i}", None, str(i)), (f"B{i}", None, "Chuyên viên " + "x" * 40 + str(i))] for i in range(2, 12000)]
+        text = p.xlsx_text(xlsx([("VTVL", None, rows)]))
+        self.assertLessEqual(len(text), p.MAX_TEXT)
+        self.assertIn("Mã\tTên vị trí", text)
+        self.assertIn("11999\t", text)
+        self.assertIn("đã lược", text)
+        self.assertIn('sheet "VTVL": lược', text)
+
+    def test_small_sheet_has_no_trim_note(self):
+        text = p.xlsx_text(xlsx([("A", None, [[("A1", None, "x")]])]))
+        self.assertNotIn("lược", text)
