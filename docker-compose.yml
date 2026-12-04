@@ -16,7 +16,7 @@ services:
       FINE_WEBHOOK_URL: ${FINE_WEBHOOK_URL:-}
       FINE_WEBHOOK_SECRET: ${FINE_WEBHOOK_SECRET:-}
       FINE_OWNER_UUID: ${FINE_OWNER_UUID:-}
-      PUSH_INTERVAL_MS: ${PUSH_INTERVAL_MS:-3000}
+      PUSH_INTERVAL_MS: ${PUSH_INTERVAL_MS:-1000}
     volumes:
       - zalo-data:/data
     expose:

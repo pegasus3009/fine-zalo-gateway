@@ -15,6 +15,10 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.9.3: phản hồi Zalo nhanh hơn
+
+- Gateway đọc tin mới từ bộ đệm nội bộ mỗi 1 giây (trước 3 giây), lệnh và menu tới FineAI sớm hơn khoảng 2 giây. Vẫn đổi được bằng `PUSH_INTERVAL_MS`.
+
 ## v1.9.2: sửa lỗi "Yêu cầu tác vụ tệp không hợp lệ" với .doc/.docx/.pdf
 
 - Nguyên nhân: volume `zalo-file-jobs` được tạo khi ảnh bộ đọc còn cũ nên thư mục `/jobs` thuộc root, bộ đọc (UID 65534) không ghi được, mọi tệp Word/PDF gửi qua Zalo đều lỗi.

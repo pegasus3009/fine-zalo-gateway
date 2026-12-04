@@ -1,6 +1,6 @@
 {
   "name": "fine-zalo-gateway",
-  "version": "1.9.2",
+  "version": "1.9.3",
   "private": true,
   "description": "Gateway HTTP cho javis-zalo: QR login, đa tài khoản, phân quyền, MCP từ xa cho FINE AI",
   "type": "module",

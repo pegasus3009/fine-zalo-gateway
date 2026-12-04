@@ -45,7 +45,7 @@ const STORE = path.join(DATA, "connections.json");
 // Đẩy tin mới sang FINE (webhook). Bỏ trống thì tắt.
 const WEBHOOK_URL = process.env.FINE_WEBHOOK_URL || "";
 const WEBHOOK_SECRET = process.env.FINE_WEBHOOK_SECRET || "";
-const PUSH_INTERVAL_MS = Math.max(1000, Number(process.env.PUSH_INTERVAL_MS) || 3000);
+const PUSH_INTERVAL_MS = Math.max(1000, Number(process.env.PUSH_INTERVAL_MS) || 1000);
 const ACCOUNTS_DIR = path.join(DATA, "accounts");
 
 if (SECRET.length < 32) {
@@ -518,7 +518,7 @@ app.get("/health", (req, res) => {
     const trusted = SECRET && safeEq((req.headers.authorization || "").replace(/^Bearer\s+/i, ""), SECRET);
     res.json({
         ok: true,
-        version: "1.9.2",
+        version: "1.9.3",
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
