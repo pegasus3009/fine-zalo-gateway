@@ -15,6 +15,11 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.9.1: healthcheck bộ đọc tệp
+
+- Bộ đọc có `GET /health`: báo 503 khi thư mục tiến độ `/jobs` không ghi được. Compose kiểm tra mỗi 30 giây, Docker hiện trạng thái healthy/unhealthy.
+- Sửa test tên ảnh Zalo theo hành vi hiện tại.
+
 ## v1.9.0: tiến độ tệp bền vững (native file jobs) cho FineAI
 
 - Bộ đọc thêm tác vụ tệp lưu tiến độ từng trang/phần (`file_jobs.py`, `native_processor.py`): PDF (kể cả scan OCR), DOC/DOCX, PPTX, ZIP, TXT/MD. Ngắt giữa chừng thì Tiếp tục từ phần chưa xong, Thử lại phần lỗi, Đọc lại từ đầu (cần xác nhận), xuất Markdown/DOCX/PDF.
