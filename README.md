@@ -15,6 +15,10 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.9.4: danh sách tệp trong ZIP
+
+- Tệp ZIP gửi qua Zalo nay kèm `archive: true` và `members` (tên, dung lượng, số ký tự đọc được của từng tệp) để FineAI hỏi "Giải nén / Giải nén và Lưu" trước khi xử lý tiếp. Không đổi giới hạn an toàn ZIP (20 tệp, 20 MiB giải nén, không ZIP lồng).
+
 ## v1.9.3: phản hồi Zalo nhanh hơn
 
 - Gateway đọc tin mới từ bộ đệm nội bộ mỗi 1 giây (trước 3 giây), lệnh và menu tới FineAI sớm hơn khoảng 2 giây. Vẫn đổi được bằng `PUSH_INTERVAL_MS`.

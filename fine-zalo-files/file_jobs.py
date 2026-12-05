@@ -196,9 +196,18 @@ class Jobs:
             rows = db.execute('SELECT label,text FROM units WHERE job=? ORDER BY seq', (key,)).fetchall()
         text = '\n\n'.join(f"## {r['label']}\n{r['text']}" for r in rows)
         data = (self.folder(key) / 'source').read_bytes()
-        return {'ok': True, 'fileName': status['fileName'], 'mimeType': p.MIME[p.safe_name(status['fileName'])],
-                'contentBase64': base64.b64encode(data).decode('ascii'), 'extractedText': text,
-                'processingState': 'done', 'job': status}
+        out = {'ok': True, 'fileName': status['fileName'], 'mimeType': p.MIME[p.safe_name(status['fileName'])],
+               'contentBase64': base64.b64encode(data).decode('ascii'), 'extractedText': text,
+               'processingState': 'done', 'job': status}
+        if p.safe_name(status['fileName']) == 'zip':
+            # Danh sách tệp trong ZIP để FINE hỏi "Giải nén / Giải nén và Lưu" trước khi xử lý tiếp.
+            chars = {}
+            for r in rows:
+                member = r['label'].split(' · ', 1)[0]
+                chars[member] = chars.get(member, 0) + len(r['text'] or '')
+            members = [{'name': name, 'size': len(content), 'chars': chars.get(name, 0)} for name, content in p.checked_zip(data)]
+            out.update(archive=True, memberCount=len(members), members=members)
+        return out
 
     def export(self, key, format):
         if format not in ('md', 'docx', 'pdf'):

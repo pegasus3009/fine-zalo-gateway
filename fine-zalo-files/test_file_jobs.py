@@ -132,6 +132,10 @@ class DurableJobTests(unittest.TestCase):
         self.assertEqual(result['completed'], 3); self.assertEqual(result['state'], 'done')
         text = self.jobs.result(KEY)['extractedText']
         for value in ['Báo cáo mẫu', 'Nội dung slide mẫu', 'Số liệu mẫu']: self.assertIn(value, text)
+        full = self.jobs.result(KEY)
+        self.assertTrue(full['archive']); self.assertEqual(full['memberCount'], 3)
+        self.assertEqual([m['name'] for m in full['members']], ['a.docx', 'b.pptx', 'c.xlsx'])
+        self.assertTrue(all(m['chars'] > 0 for m in full['members']))
 
     def test_xlsx_keeps_v186_text_filter(self):
         ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'

@@ -438,16 +438,18 @@ def process(name, data):
         if not members:
             raise FileError("ZIP không có file để xử lý.")
         texts = []
+        listing = []
         for index, (member, content) in enumerate(members):
             folder = work / str(index)
             folder.mkdir(mode=0o700)
             text = extract(PurePosixPath(member).name, content, folder, deadline)
             texts.append((member, text))
+            listing.append({"name": member, "size": len(content), "chars": len(text)})
             if time.monotonic() > deadline:
                 raise FileError("Xử lý file quá 120 giây.")
         combined = bounded_text("\n\n".join(f"# {member}\n\n{text}" for member, text in texts) if ext == "zip" else texts[0][1])
     # Archive stays one attachment: no silent truncation to the webhook's three-file limit.
-    return {"fileName": name, "mimeType": MIME[ext], "contentBase64": base64.b64encode(data).decode("ascii"), "extractedText": combined, "processingState": "done", "memberCount": len(texts)}
+    return {"fileName": name, "mimeType": MIME[ext], "contentBase64": base64.b64encode(data).decode("ascii"), "extractedText": combined, "processingState": "done", "memberCount": len(texts), **({"archive": True, "members": listing} if ext == "zip" else {})}
 
 def main():
     try:
