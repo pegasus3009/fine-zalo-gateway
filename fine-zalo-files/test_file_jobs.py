@@ -160,7 +160,7 @@ class DurableJobTests(unittest.TestCase):
         self.assertNotIn('A1:', text)
 
     def test_exact_limits_and_private_manifest_projection(self):
-        self.assertEqual(p.MAX_FILE, 10 * 1024 * 1024); self.assertEqual(p.MAX_FILES, 20)
+        self.assertEqual(p.MAX_FILE, 10 * 1024 * 1024); self.assertEqual(p.MAX_FILES, 100)
         self.assertEqual(p.MAX_PAGES, 80)
         with self.assertRaises(p.FileError): self.jobs.create(KEY, 'a.txt', b'x' * (p.MAX_FILE + 1))
         self.jobs.create(KEY, 'a.txt', b'PRIVATE_FIXTURE_MARKER'); self.jobs.run(KEY)

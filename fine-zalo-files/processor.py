@@ -20,9 +20,10 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 MAX_FILE = 10 * 1024 * 1024
-MAX_TOTAL = 20 * 1024 * 1024
-MAX_FILES = 20
-MAX_TEXT = 500000
+MAX_TOTAL = 50 * 1024 * 1024
+MAX_FILES = 100  # tệp thật (không tính thư mục) trong một ZIP đính kèm
+MAX_ENTRIES = 300
+MAX_TEXT = 1000000
 MAX_PAGES = 80
 MAX_RATIO = 100
 TIMEOUT = 120
@@ -205,8 +206,14 @@ def checked_zip(data, office=False):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         entries = archive.infolist()
-        if not entries or len(entries) > (500 if office else MAX_FILES):
-            raise FileError("ZIP vượt giới hạn số file (20 file cho ZIP đính kèm).")
+        files = [e for e in entries if not e.is_dir()]
+        if not files:
+            raise FileError("ZIP không có file để xử lý.")
+        if office:
+            if len(entries) > 500:
+                raise FileError("Tệp Office có quá nhiều thành phần.")
+        elif len(files) > MAX_FILES or len(entries) > MAX_ENTRIES:
+            raise FileError(f"ZIP có {len(files)} tệp, vượt giới hạn {MAX_FILES} tệp; anh/chị chia thành nhiều ZIP nhỏ hơn giúp em.")
         total, seen, output = 0, set(), []
         for entry in entries:
             name = unicodedata.normalize("NFC", entry.orig_filename)
@@ -223,7 +230,7 @@ def checked_zip(data, office=False):
                 continue
             total += entry.file_size
             if entry.file_size > MAX_FILE or total > MAX_TOTAL or entry.file_size > max(1, entry.compress_size) * MAX_RATIO:
-                raise FileError("ZIP vượt dung lượng giải nén 20 MiB hoặc tỷ lệ nén 100 lần.")
+                raise FileError("ZIP vượt dung lượng giải nén 50 MiB hoặc tỷ lệ nén 100 lần.")
             if not office:
                 ext = ext_of(name_ok(PurePosixPath(name).name))
                 if ext == "zip":
@@ -249,7 +256,7 @@ def bounded_text(text):
     if not text.strip():
         raise FileError("File không có văn bản đọc được.")
     if len(text) > MAX_TEXT:
-        raise FileError("Văn bản vượt 500.000 ký tự; không tự cắt.")
+        raise FileError("Văn bản vượt 1.000.000 ký tự; không tự cắt.")
     if classified(text):
         raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
     return text.strip()
@@ -528,7 +535,7 @@ def extract(name, data, work, deadline):
             if classified(text):
                 raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
             if len("\n\n".join(results)) > MAX_TEXT:
-                raise FileError("Văn bản vượt 500.000 ký tự; không tự cắt.")
+                raise FileError("Văn bản vượt 1.000.000 ký tự; không tự cắt.")
         return bounded_text("\n\n".join(results))
     if ext in ("png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"):
         from PIL import Image

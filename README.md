@@ -15,6 +15,12 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.12.1: ZIP nhiều tệp (lịch tuần cả năm)
+
+- Một ZIP đính kèm nay nhận tới 100 tệp (trước 20), không tính thư mục; tổng giải nén 50 MiB (trước 20 MiB); tổng chữ đọc được 1.000.000 ký tự (trước 500.000). Vì: một năm lịch làm việc tuần là khoảng 50 tệp.
+- Vượt giới hạn thì báo rõ số tệp: "ZIP có N tệp, vượt giới hạn 100 tệp; anh/chị chia thành nhiều ZIP nhỏ hơn giúp em."
+- Các chặn an toàn giữ nguyên: không ZIP lồng, không tệp chạy được, không đường dẫn lạ, tỷ lệ nén tối đa 100, mỗi tệp 10 MiB, dấu MẬT chặn cả gói.
+
 ## v1.12.0: báo FineAI khi khách chấp nhận kết bạn
 
 - Khi một người chấp nhận lời mời kết bạn của nick (sự kiện `friend_event` loại thêm bạn của zca-js), bộ đệm tin có thêm một mục trong chat riêng với người đó: `type: "friend_added"`, `text: "[friend_added]"`, `event.kind: "friend_added"`. Mục này đi theo đường đẩy tin sang FineAI như mọi tin khác, để FineAI chào và hướng dẫn khách mới ngay, không phải chờ khách nhắn trước.

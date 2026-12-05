@@ -38,9 +38,9 @@ Nhận `contentBase64` hoặc `downloadUrl`/`fileUrl`/`url`/`href`. URL chỉ t�
 - `.doc`, `.docx`, `.pdf`, `.txt`, `.md`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.zip`; chỉ UTF-8 cho file chữ.
 - PDF tối đa 80 trang; mỗi trang có chữ đọc trực tiếp, trang ít chữ OCR tiếng Việt cục bộ, không bỏ trang scan trong PDF hỗn hợp.
 - Ảnh tối đa 20 triệu điểm ảnh, một khung; PDF raster dài nhất 2400 pixel.
-- ZIP tối đa 20 entries, tổng giải nén 20 MiB, từng file 10 MiB, tỷ lệ tối đa 100; từ chối đường dẫn `..`, tuyệt đối/Windows, symlink, tên trùng, ZIP lồng/mã hóa, file ngoài allowlist và CRC sai. Kiểm tra trước, không giải nén ra cây thư mục tùy ý.
+- ZIP tối đa 100 tệp (không tính thư mục, tối đa 300 mục), tổng giải nén 50 MiB, từng file 10 MiB, tỷ lệ tối đa 100; từ chối đường dẫn `..`, tuyệt đối/Windows, symlink, tên trùng, ZIP lồng/mã hóa, file ngoài allowlist và CRC sai. Kiểm tra trước, không giải nén ra cây thư mục tùy ý.
 - Đọc mọi file ZIP, ghép thành một Markdown có tên từng file dưới attachment ZIP gốc để không bị giới hạn 3 attachment/tin của webhook cắt mất file.
-- Tối đa 500.000 ký tự chữ tổng; vượt giới hạn báo lỗi, không cắt. Dấu MẬT/TỐI MẬT/TUYỆT MẬT ở bất kỳ dòng nào của chữ đọc/OCR chặn **toàn bộ** archive và không trả bytes/chữ cho FINE.
+- Tối đa 1.000.000 ký tự chữ tổng; vượt giới hạn báo lỗi, không cắt. Dấu MẬT/TỐI MẬT/TUYỆT MẬT ở bất kỳ dòng nào của chữ đọc/OCR chặn **toàn bộ** archive và không trả bytes/chữ cho FINE.
 - Trạng thái `received` → `processing` → `done`/`error` được lưu cục bộ; nhật ký trạng thái không giữ nội dung/URL. Kết quả đầy đủ giữ riêng ở file 0600 để lần gửi webhook lỗi không phải OCR lại, bị xóa ngay sau xác nhận webhook; cache chưa gửi hết hạn 1 giờ và được dọn mỗi 10 phút. Khóa file riêng theo owner/nick/tin/attachment chống chạy lại, kể cả restart; tác vụ bị ngắt không tự chạy lại. Các trạng thái không tự gửi tin Zalo.
 - Gateway giới hạn 3 tin mỗi tick, giữ cursor khi còn backlog, mỗi webhook chỉ có một tin để tránh tổng file vượt 15 MB. FINE tab Kênh hiện trạng thái file gần nhất của nick khi bấm Cập nhật trạng thái; lỗi file cuối hiện trong Hộp thư.
 - Chỉ gửi **kết quả cuối** bằng webhook hiện hữu: `processingState: done` + `extractedText` + bytes, hoặc `processingState: error` + `processingError`. Không gửi lại cùng message ở trạng thái trung gian vì Bot hiện khóa xử lý một lần/tin.

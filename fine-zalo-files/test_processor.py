@@ -128,9 +128,9 @@ class ZipTests(unittest.TestCase):
         with self.assertRaises(p.FileError): p.checked_zip(archive([(info, b"/etc/passwd")]))
 
     def test_file_count_ratio_and_total_limits(self):
-        with self.assertRaises(p.FileError): p.checked_zip(archive([(f"{i}.txt", b"a") for i in range(21)]))
+        with self.assertRaises(p.FileError): p.checked_zip(archive([(f"{i}.txt", b"a") for i in range(p.MAX_FILES + 1)]))
         with self.assertRaises(p.FileError): p.checked_zip(archive([("bomb.txt", b"a" * 100000)], zipfile.ZIP_DEFLATED))
-        with self.assertRaises(p.FileError): p.checked_zip(archive([("a.txt", b"a" * p.MAX_FILE), ("b.txt", b"b" * p.MAX_FILE), ("c.txt", b"c")]))
+        with self.assertRaises(p.FileError): p.checked_zip(archive([(f"{n}.txt", bytes([97 + n]) * p.MAX_FILE) for n in range(p.MAX_TOTAL // p.MAX_FILE)] + [("z.txt", b"z")]))
 
     def test_bad_crc_and_encrypted_flag(self):
         data = bytearray(archive([("a.txt", b"UNIQUE_PAYLOAD")]))
@@ -150,7 +150,7 @@ class ReaderTests(unittest.TestCase):
         result = p.process("a.docx", archive([("word/document.xml", xml)]))
         self.assertEqual(result["extractedText"], "Chỉ đạo công việc tuần tới")
         with self.assertRaises(p.FileError): p.process("a.docx", archive([("word/document.xml", b'<!DOCTYPE x [<!ENTITY a SYSTEM "file:///etc/passwd">]>')]))
-        with self.assertRaises(p.FileError): p.process("a.txt", b"x" * 500001)
+        with self.assertRaises(p.FileError): p.process("a.txt", b"x" * (p.MAX_TEXT + 1))
         with self.assertRaises(p.FileError): p.process("a.txt", b"\xff")
         with self.assertRaises(p.FileError): p.process("a.txt", ("x\n" * 3000 + "TỐI MẬT\nHồ sơ").encode())
         with self.assertRaises(p.FileError): p.process("a.pdf", b"bad")
@@ -236,7 +236,7 @@ class XlsxFilterTests(unittest.TestCase):
         self.assertNotIn("\t\t", text)
 
     def test_long_sheet_is_trimmed_in_the_middle_with_a_clear_note_not_rejected(self):
-        rows = [[("A1", None, "Mã"), ("B1", None, "Tên vị trí")]] + [[(f"A{i}", None, str(i)), (f"B{i}", None, "Chuyên viên " + "x" * 40 + str(i))] for i in range(2, 12000)]
+        rows = [[("A1", None, "Mã"), ("B1", None, "Tên vị trí")]] + [[(f"A{i}", None, str(i)), (f"B{i}", None, "Chuyên viên " + "x" * 40 + str(i))] for i in range(2, 24000)]
         text = p.xlsx_text(xlsx([("VTVL", None, rows)]))
         self.assertLessEqual(len(text), p.MAX_TEXT)
         self.assertIn("Mã\tTên vị trí", text)
@@ -286,3 +286,18 @@ class AllFilesTests(unittest.TestCase):
         skipped = [m for m in result["members"] if m.get("skipped")]
         self.assertEqual([m["name"] for m in skipped], ["ghi-am.mp3"])
         with self.assertRaises(p.FileError): p.process("rong.zip", archive([("a.mp3", b"ID3"), ("b.mov", b"x")]))
+
+    def test_zip_with_47_weekly_schedules_and_a_folder(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Lich tuan/", b"")
+            for week in range(2, 49):
+                z.writestr(f"Lich tuan/Tuan {week:02d}.txt", f"Tuần {week}: 08:00 Nguyễn Tấn Lập chủ trì họp".encode())
+        result = p.process("Lich Chu tich.zip", buffer.getvalue())
+        self.assertEqual(result["memberCount"], 47)
+        self.assertIn("Tuần 48", result["extractedText"])
+
+    def test_zip_over_limit_says_how_many_files(self):
+        data = archive([(f"f{i}.txt", b"x") for i in range(p.MAX_FILES + 1)])
+        with self.assertRaises(p.FileError) as ctx: p.checked_zip(data)
+        self.assertIn(str(p.MAX_FILES + 1) + " tệp", str(ctx.exception))
