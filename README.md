@@ -15,6 +15,14 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.11.0: công cụ cho nick Lễ tân (cho thuê Trợ lý Zalo FINE)
+
+- `zalo_find_user_by_phone {phone}`: tìm Zalo theo số di động Việt Nam (+84…, 84…, 0…). Trả `{found:true, uid, displayName, avatar}` hoặc `{found:false}` khi số chưa có Zalo hoặc người đó tắt cho tìm bằng số. Tối đa 20 lượt/giờ/nick (`ZALO_FIND_PER_HOUR`).
+- `zalo_send_friend_request {uid, message}`: gửi lời mời kết bạn, trả `status` (`sent`, `already_friends`, `they_requested`, `unreachable`, `invalid_uid`) và `accepted:false` khi mới gửi, không coi là đã đồng ý. Tối đa 10 lời mời/giờ và 30/ngày/nick (`ZALO_FRIEND_PER_HOUR`, `ZALO_FRIEND_PER_DAY`).
+- `zalo_get_self_qr {}`: link ảnh QR của chính nick để khách tự quét kết bạn khi số bị ẩn. Không trả cookie hay phiên đăng nhập.
+- Ba công cụ chỉ chạy với nick quyền **Toàn quyền**; nick quyền Chỉ đọc/Ghi nháp bị chặn như mọi công cụ ngoài danh sách trắng. Log chỉ ghi số đã che giữa.
+- Chỉ dùng cho nick Lễ tân, không dùng nick cá nhân của Chủ.
+
 ## v1.10.1: /health báo đúng phiên bản
 
 - Số phiên bản trên `/health` đọc từ `package.json`. Từ v1.9.4 tới v1.10.0 trang này vẫn ghi cứng "1.9.3" dù ảnh mới đã chạy.

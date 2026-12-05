@@ -16,6 +16,7 @@ import { buildQuote } from "./reply-quote.js";
 import { sendLinkCard } from "./send-link.js";
 import { OUTBOX_DIR } from "../core/send-files.js";
 import { getApi, isLoggedIn } from "../core/zalo-client.js";
+import { registerFriendTools } from "./friend-tools.js";
 
 /** Thread type constants matching zca-js ThreadType enum */
 const THREAD_USER = 0;
@@ -87,6 +88,8 @@ function enrichThreadNames(messages, nameCache) {
  * @param {import("./sync-log.js").SyncLog} [syncLog] - Live-connection coverage, reported as `sync` by the read tools
  */
 export function registerTools(server, api, buffer, filter, config, nameCache, historyStore, joinLog, syncLog) {
+    // Gateway v1.11.0: tìm theo số, mời kết bạn, QR của nick (nick Lễ tân cho thuê Trợ lý Zalo FINE).
+    registerFriendTools(server);
     const maxPerPoll = config.limits?.maxMessagesPerPoll ?? 20;
 
     /**
