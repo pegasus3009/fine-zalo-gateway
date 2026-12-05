@@ -201,11 +201,16 @@ class Jobs:
                'processingState': 'done', 'job': status}
         if p.safe_name(status['fileName']) == 'zip':
             # Danh sách tệp trong ZIP để FINE hỏi "Giải nén / Giải nén và Lưu" trước khi xử lý tiếp.
-            chars = {}
+            chars, skipped = {}, {}
             for r in rows:
                 member = r['label'].split(' · ', 1)[0]
+                if (r['text'] or '').startswith('[Tệp này chưa đọc được: '):
+                    skipped[member] = (r['text'] or '')[24:-1]
+                    continue
                 chars[member] = chars.get(member, 0) + len(r['text'] or '')
-            members = [{'name': name, 'size': len(content), 'chars': chars.get(name, 0)} for name, content in p.checked_zip(data)]
+            members = [{'name': name, 'size': len(content), 'chars': chars.get(name, 0),
+                        **({'skipped': True, 'reason': skipped[name]} if name in skipped and not chars.get(name) else {})}
+                       for name, content in p.checked_zip(data)]
             out.update(archive=True, memberCount=len(members), members=members)
         return out
 

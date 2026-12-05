@@ -27,6 +27,29 @@ MAX_PAGES = 80
 MAX_RATIO = 100
 TIMEOUT = 120
 MIME = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls": "application/vnd.ms-excel", "csv": "text/csv", "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt": "application/vnd.ms-powerpoint", "doc": "application/msword", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "zip": "application/zip"}
+# v1.10.0: đọc thêm các dạng chữ, OpenDocument, RTF và ảnh khác (học từ Zalo Javis: đọc mọi tệp đọc được).
+MIME.update({"json": "application/json", "tsv": "text/tab-separated-values", "log": "text/plain", "yaml": "application/yaml",
+             "yml": "application/yaml", "xml": "application/xml", "html": "text/html", "htm": "text/html",
+             "rtf": "application/rtf", "odt": "application/vnd.oasis.opendocument.text",
+             "ods": "application/vnd.oasis.opendocument.spreadsheet", "odp": "application/vnd.oasis.opendocument.presentation",
+             "gif": "image/gif", "bmp": "image/bmp", "tif": "image/tiff", "tiff": "image/tiff"})
+TEXT_TYPES = ("txt", "md", "csv", "json", "tsv", "log", "yaml", "yml", "xml", "html", "htm")
+# Tệp nhận được nhưng bộ đọc không trích chữ: không báo lỗi tệp, trả trạng thái "unsupported" kèm lời nói thật.
+# Âm thanh kèm nguyên tệp (<= 10 MiB) để FINE tự chuyển giọng nói thành chữ bằng mô hình của chủ.
+MEDIA = {"mp3": ("audio", "audio/mpeg"), "m4a": ("audio", "audio/mp4"), "aac": ("audio", "audio/aac"), "ogg": ("audio", "audio/ogg"),
+         "oga": ("audio", "audio/ogg"), "opus": ("audio", "audio/opus"), "wav": ("audio", "audio/wav"), "amr": ("audio", "audio/amr"),
+         "flac": ("audio", "audio/flac"), "mp4": ("video", "video/mp4"), "mov": ("video", "video/quicktime"), "3gp": ("video", "video/3gpp"),
+         "webm": ("video", "video/webm"), "mkv": ("video", "video/x-matroska"), "avi": ("video", "video/x-msvideo"),
+         "rar": ("archive", "application/vnd.rar"), "7z": ("archive", "application/x-7z-compressed"), "gz": ("archive", "application/gzip"),
+         "tar": ("archive", "application/x-tar")}
+# Không bao giờ nhận, kể cả trong ZIP.
+BLOCKED = {"exe", "dll", "bat", "cmd", "com", "msi", "scr", "ps1", "vbs", "js", "jar", "apk", "sh", "lnk", "hta", "reg"}
+UNSUPPORTED_TEXT = {"audio": "Tệp âm thanh: bộ đọc tệp không trích được chữ; FINE sẽ chuyển giọng nói thành chữ nếu có mô hình phù hợp.",
+                    "video": "Tệp video: chưa đọc được nội dung; anh gửi ảnh chụp màn hình hoặc mô tả bằng chữ giúp em.",
+                    "archive": "Tệp nén RAR/7z/GZ/TAR chưa đọc được; anh nén lại dạng ZIP rồi gửi giúp em.",
+                    "other": "Loại tệp này chưa đọc được nội dung; anh gửi lại dạng PDF, Word, Excel, ảnh hoặc chữ giúp em."}
+# Zalo file server trả 202 (hoặc 200 rỗng) vài giây sau khi gửi tệp: hỏi lại theo các nhịp này (Zalo Javis, PR #1642).
+ACCEPTED_BACKOFF = (0.8, 1.5, 2.5, 4.0)
 CDNS = ("zadn.vn", "zdn.vn", "zalo.me", "zaloapp.com")
 # Verified Zalo file chain: file-stal-N.dlfl.vn -> file-stal-N.flchat.vn -> file-stal-N-aka-XX.dlmd.me.
 # Only these exact file-host shapes are allowed; other subdomains of the same domains stay blocked.
@@ -44,6 +67,57 @@ def safe_name(value):
         raise FileError("Loại file không được hỗ trợ.")
     return ext
 
+def name_ok(value):
+    """Chỉ kiểm tên an toàn, không đòi đuôi quen: tệp Zalo đôi khi không có đuôi, loại tệp được nhận diện sau khi tải."""
+    if not isinstance(value, str) or not value or len(value) > 180 or re.search(r"[\\/:\x00-\x1f]", value) or value in (".", ".."):
+        raise FileError("Tên file không an toàn.")
+    return value
+
+def ext_of(value):
+    return value.rsplit(".", 1)[-1].lower() if "." in value else ""
+
+def sniff_ext(data):
+    """Đoán loại tệp theo byte đầu (Zalo Javis `_with_suffix`). Trả "" nếu không nhận ra."""
+    head = data[:16]
+    for magic, ext in ((b"%PDF-", "pdf"), (b"\x89PNG", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF8", "gif"), (b"{\\rtf", "rtf"),
+                       (bytes.fromhex("d0cf11e0a1b11ae1"), "doc"), (b"Rar!", "rar"), (b"7z\xbc\xaf", "7z"), (b"ID3", "mp3"),
+                       (b"#!AMR", "amr"), (b"OggS", "ogg"), (b"BM", "bmp")):
+        if head.startswith(magic):
+            return ext
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "wav"
+    if head[4:8] == b"ftyp":
+        return "m4a" if head[8:11] in (b"M4A", b"M4B") else "mp4"
+    if head[:4] == b"PK\x03\x04":
+        try:
+            names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+        except Exception:
+            return ""
+        for part, ext in (("word/", "docx"), ("xl/", "xlsx"), ("ppt/", "pptx")):
+            if any(n.startswith(part) for n in names):
+                return ext
+        if "content.xml" in names and "mimetype" in names:
+            kind = zipfile.ZipFile(io.BytesIO(data)).read("mimetype")[:80]
+            return "odt" if b"text" in kind else "ods" if b"spreadsheet" in kind else "odp" if b"presentation" in kind else "zip"
+        return "zip"
+    try:
+        sample = data[:4096].decode("utf-8")
+        if sample.strip() and "\x00" not in sample:
+            return "txt"
+    except UnicodeError:
+        pass
+    return ""
+
+def unsupported(name, data, ext):
+    kind, mime = MEDIA.get(ext, ("other", "application/octet-stream"))
+    result = {"fileName": name, "mimeType": mime, "processingState": "unsupported", "fileKind": kind,
+              "processingError": UNSUPPORTED_TEXT[kind]}
+    if kind == "audio" and len(data) <= MAX_FILE:
+        result["contentBase64"] = base64.b64encode(data).decode("ascii")
+    return result
+
 def validate_url(value, resolver=socket.getaddrinfo):
     try:
         url = urllib.parse.urlsplit(value)
@@ -58,14 +132,23 @@ def validate_url(value, resolver=socket.getaddrinfo):
     except Exception:
         raise FileError("Đường tải file không hợp lệ hoặc trỏ vào mạng nội bộ.") from None
 
-def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection):
-    deadline = time.monotonic() + 30
-    for _hop in range(MAX_REDIRECTS + 1):
+def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection, sleep=time.sleep):
+    deadline = time.monotonic() + 45
+    hops = waits = 0
+    while hops <= MAX_REDIRECTS:
         result = _download_once(value, resolver, connection_factory, deadline)
         if isinstance(result, bytes):
             return result
+        if result is None:
+            # 202 hoặc 200 rỗng: tệp chưa sẵn sàng trên máy chủ Zalo, hỏi lại sau một nhịp.
+            if waits >= len(ACCEPTED_BACKOFF) or time.monotonic() + ACCEPTED_BACKOFF[waits] >= deadline:
+                raise FileError("Máy chủ Zalo chưa trả tệp (tệp chưa sẵn sàng); anh gửi lại tệp giúp em.")
+            sleep(ACCEPTED_BACKOFF[waits])
+            waits += 1
+            continue
         # Each redirect target is validated again (HTTPS, exact CDN host, public pinned IP).
         value = urllib.parse.urljoin(value, result)
+        hops += 1
     raise FileError("Đường tải file chuyển hướng quá nhiều lần.")
 
 def _download_once(value, resolver, connection_factory, deadline):
@@ -83,6 +166,8 @@ def _download_once(value, resolver, connection_factory, deadline):
             return location
         if 300 <= response.status < 400:
             raise FileError("Đường tải file chuyển hướng không hợp lệ.")
+        if response.status == 202:
+            return None
         if response.status != 200:
             raise FileError("CDN không cho tải file hoặc URL đã hết hạn.")
         size = response.getheader("Content-Length")
@@ -104,6 +189,8 @@ def _download_once(value, resolver, connection_factory, deadline):
             if total > MAX_FILE:
                 raise FileError("File vượt 10 MiB.")
             chunks.append(chunk)
+        if not total and response.status == 200:
+            return None
         if not total or size is not None and total != int(size):
             raise FileError("File tải chưa đầy đủ hoặc rỗng.")
         return b"".join(chunks)
@@ -138,9 +225,11 @@ def checked_zip(data, office=False):
             if entry.file_size > MAX_FILE or total > MAX_TOTAL or entry.file_size > max(1, entry.compress_size) * MAX_RATIO:
                 raise FileError("ZIP vượt dung lượng giải nén 20 MiB hoặc tỷ lệ nén 100 lần.")
             if not office:
-                ext = safe_name(PurePosixPath(name).name)
+                ext = ext_of(name_ok(PurePosixPath(name).name))
                 if ext == "zip":
                     raise FileError("Không xử lý ZIP lồng nhau.")
+                if ext in BLOCKED:
+                    raise FileError("ZIP chứa tệp chạy được (" + ext + "); không nhận.")
             # Bounded reads, CRC verification, no extraction to filesystem.
             with archive.open(entry) as stream:
                 content = stream.read(MAX_FILE + 1)
@@ -337,17 +426,43 @@ def pptx_text(data):
         out.append(f"## Trang {i}\n" + "\n".join(x for x in paras if x.strip()))
     return bounded_text("\n\n".join(out))
 
+class _HtmlText(__import__("html.parser").parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.skip = [], 0
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript"):
+            self.skip += 1
+        elif tag in ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"):
+            self.parts.append("\n")
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript") and self.skip:
+            self.skip -= 1
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+def html_text(text):
+    parser = _HtmlText()
+    parser.feed(text)
+    parser.close()
+    return re.sub(r"\n\s*\n+", "\n\n", "".join(parser.parts))
+
 def extract(name, data, work, deadline):
     ext = safe_name(name)
     if not data or len(data) > MAX_FILE:
         raise FileError("File rỗng hoặc vượt 10 MiB.")
-    if ext in ("txt", "md", "csv"):
+    if ext in TEXT_TYPES:
         try:
-            return bounded_text(data.decode("utf-8-sig"))
+            text = data.decode("utf-8-sig")
         except UnicodeError:
-            if ext == "csv":
-                return bounded_text(data.decode("cp1258", errors="replace"))
-            raise FileError("File chữ phải là UTF-8.") from None
+            if ext in ("csv", "tsv", "log"):
+                text = data.decode("cp1258", errors="replace")
+            else:
+                raise FileError("File chữ phải là UTF-8.") from None
+        if "\x00" in text:
+            raise FileError("Tệp không phải văn bản.")
+        return bounded_text(html_text(text) if ext in ("html", "htm") else text)
     if ext == "xlsx":
         return xlsx_text(data)
     if ext == "pptx":
@@ -374,6 +489,15 @@ def extract(name, data, work, deadline):
         if not converted.exists() or converted.stat().st_size > MAX_FILE:
             raise FileError("Chưa chuyển được DOC sang DOCX.")
         return extract("input.docx", converted.read_bytes(), work, deadline)
+    if ext in ("rtf", "odt", "ods", "odp"):
+        if (ext == "rtf" and not data.startswith(b"{\\rtf")) or (ext != "rtf" and not data.startswith(b"PK\x03\x04")):
+            raise FileError("Tệp không đúng định dạng " + ext.upper() + ".")
+        target = {"rtf": "docx", "odt": "docx", "ods": "xlsx", "odp": "pptx"}[ext]
+        command(["libreoffice", "-env:UserInstallation=file://" + str(work / "lo-profile"), "--headless", "--convert-to", target, "--outdir", str(work), str(source)], work, deadline)
+        converted = work / ("input." + target)
+        if not converted.exists() or converted.stat().st_size > MAX_FILE:
+            raise FileError("Chưa chuyển được tệp " + ext.upper() + ".")
+        return extract("input." + target, converted.read_bytes(), work, deadline)
     if ext in ("xls", "ppt"):
         if not data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
             raise FileError("File Office cũ không đúng định dạng.")
@@ -406,16 +530,17 @@ def extract(name, data, work, deadline):
             if len("\n\n".join(results)) > MAX_TEXT:
                 raise FileError("Văn bản vượt 500.000 ký tự; không tự cắt.")
         return bounded_text("\n\n".join(results))
-    if ext in ("png", "jpg", "jpeg", "webp"):
+    if ext in ("png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"):
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = 20000000
         try:
             with Image.open(source) as image:
-                expected = {"png": "PNG", "jpg": "JPEG", "jpeg": "JPEG", "webp": "WEBP"}[ext]
+                expected = {"png": "PNG", "jpg": "JPEG", "jpeg": "JPEG", "webp": "WEBP", "gif": "GIF", "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF"}[ext]
                 if image.format != expected:
                     raise FileError("Nội dung ảnh không khớp loại file.")
-                if image.width * image.height > 20000000 or getattr(image, "n_frames", 1) != 1:
+                if image.width * image.height > 20000000 or (getattr(image, "n_frames", 1) != 1 and ext not in ("gif", "tif", "tiff")):
                     raise FileError("Ảnh vượt 20 triệu điểm ảnh hoặc có nhiều khung.")
+                image.seek(0)  # GIF động, TIFF nhiều trang: đọc khung đầu
                 image.convert("RGB").save(work / "image.png")
         except FileError:
             raise
@@ -427,10 +552,24 @@ def extract(name, data, work, deadline):
 def ocr(path, work, deadline):
     return command(["tesseract", str(path), "stdout", "-l", "vie+eng", "--psm", "3"], work, deadline)
 
+def typed(name, data):
+    """(tên có đuôi đúng, đuôi). Tệp không đuôi hoặc đuôi lạ được nhận diện theo byte đầu."""
+    ext = ext_of(name_ok(name))
+    if ext in MIME or ext in MEDIA or ext in BLOCKED:
+        return name, ext
+    sniffed = sniff_ext(data)
+    if not sniffed:
+        return name, ext
+    return (name[:170] + "." + sniffed), sniffed
+
 def process(name, data):
-    ext = safe_name(name)
     if not data or len(data) > MAX_FILE:
         raise FileError("File rỗng hoặc vượt 10 MiB.")
+    name, ext = typed(name, data)
+    if ext in BLOCKED:
+        raise FileError("Tệp chạy được (" + ext + ") không được nhận.")
+    if ext not in MIME:
+        return unsupported(name, data, ext)
     deadline = time.monotonic() + TIMEOUT
     with tempfile.TemporaryDirectory(prefix="fine-zalo-") as directory:
         work = Path(directory)
@@ -442,11 +581,28 @@ def process(name, data):
         for index, (member, content) in enumerate(members):
             folder = work / str(index)
             folder.mkdir(mode=0o700)
-            text = extract(PurePosixPath(member).name, content, folder, deadline)
+            if ext == "zip":
+                # Một tệp con không đọc được không làm hỏng cả ZIP; MẬT vẫn chặn cả gói.
+                child, child_ext = typed(PurePosixPath(member).name, content)
+                try:
+                    if child_ext not in MIME:
+                        raise FileError(UNSUPPORTED_TEXT[MEDIA.get(child_ext, ("other",))[0]])
+                    text = extract(child, content, folder, deadline)
+                except FileError as error:
+                    if "MẬT" in str(error):
+                        raise
+                    text = "[Tệp này chưa đọc được: " + str(error) + "]"
+                    listing.append({"name": member, "size": len(content), "chars": 0, "skipped": True, "reason": str(error)})
+                    texts.append((member, text))
+                    continue
+            else:
+                text = extract(PurePosixPath(member).name, content, folder, deadline)
             texts.append((member, text))
             listing.append({"name": member, "size": len(content), "chars": len(text)})
             if time.monotonic() > deadline:
                 raise FileError("Xử lý file quá 120 giây.")
+        if ext == "zip" and all(item.get("skipped") for item in listing):
+            raise FileError("Không đọc được tệp nào trong ZIP.")
         combined = bounded_text("\n\n".join(f"# {member}\n\n{text}" for member, text in texts) if ext == "zip" else texts[0][1])
     # Archive stays one attachment: no silent truncation to the webhook's three-file limit.
     return {"fileName": name, "mimeType": MIME[ext], "contentBase64": base64.b64encode(data).decode("ascii"), "extractedText": combined, "processingState": "done", "memberCount": len(texts), **({"archive": True, "members": listing} if ext == "zip" else {})}
@@ -458,7 +614,7 @@ def main():
             raise FileError("Yêu cầu vượt 15 MB.")
         request = json.loads(raw)
         name = request.get("fileName")
-        safe_name(name)
+        name_ok(name)
         if len(sys.argv) > 1 and sys.argv[1] == "download":
             data = download(request.get("url", ""))
             result = {"contentBase64": base64.b64encode(data).decode("ascii"), "fileName": name}

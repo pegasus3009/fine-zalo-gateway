@@ -137,6 +137,14 @@ class DurableJobTests(unittest.TestCase):
         self.assertEqual([m['name'] for m in full['members']], ['a.docx', 'b.pptx', 'c.xlsx'])
         self.assertTrue(all(m['chars'] > 0 for m in full['members']))
 
+    def test_zip_with_unreadable_member_completes_and_marks_it(self):
+        data = archive([('a.txt', 'Biên bản họp'), ('b.mp3', 'ID3 nhạc'), ('c.json', '{"so": 1}')])
+        self.jobs.create(KEY, 'hop.zip', data)
+        self.assertEqual(self.jobs.run(KEY)['state'], 'done')
+        full = self.jobs.result(KEY)
+        self.assertIn('Biên bản họp', full['extractedText']); self.assertIn('"so": 1', full['extractedText'])
+        self.assertEqual([m['name'] for m in full['members'] if m.get('skipped')], ['b.mp3'])
+
     def test_xlsx_keeps_v186_text_filter(self):
         ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
         xlsx = archive([

@@ -99,6 +99,15 @@ class DownloadTests(unittest.TestCase):
         for connection in [self.connection(status=302), self.connection(length=p.MAX_FILE + 1), self.connection(body=b"x" * (p.MAX_FILE + 1))]:
             with self.assertRaises(p.FileError): p.download("https://zadn.vn/a", resolve_public, connection)
 
+    def test_202_and_empty_body_are_retried_like_javis(self):
+        conn, seen = self.chain([(202, None, b""), (200, None, b""), (200, None, b"%PDF-1")])
+        waits = []
+        self.assertEqual(p.download("https://file-stal-1.dlfl.vn/a", resolve_public, conn, sleep=waits.append), b"%PDF-1")
+        self.assertEqual(waits, [0.8, 1.5])
+        conn, _ = self.chain([(202, None, b"")] * 6)
+        with self.assertRaises(p.FileError) as error: p.download("https://file-stal-1.dlfl.vn/a", resolve_public, conn, sleep=lambda _s: None)
+        self.assertIn("chưa sẵn sàng", str(error.exception))
+
 class ZipTests(unittest.TestCase):
     def test_all_members_are_read_and_keep_archive_original(self):
         data = archive([("folder/a.txt", "Báo cáo thứ nhất".encode()), ("b.md", "Ghi chú thứ hai".encode())])
@@ -238,3 +247,42 @@ class XlsxFilterTests(unittest.TestCase):
     def test_small_sheet_has_no_trim_note(self):
         text = p.xlsx_text(xlsx([("A", None, [[("A1", None, "x")]])]))
         self.assertNotIn("lược", text)
+
+
+class AllFilesTests(unittest.TestCase):
+    """v1.10.0: đọc mọi tệp đọc được, nhận diện tệp không đuôi, nói thật với tệp chưa đọc được (theo Zalo Javis)."""
+    def test_more_text_types(self):
+        self.assertIn('"Báo cáo"', p.process("a.json", '{"tieu_de": "Báo cáo"}'.encode())["extractedText"])
+        html = p.process("trang.html", "<html><style>x{}</style><script>bad()</script><p>Xin chào</p><p>Phường</p></html>".encode())["extractedText"]
+        self.assertIn("Xin chào", html); self.assertIn("Phường", html); self.assertNotIn("bad()", html)
+        self.assertIn("a\tb", p.process("bang.tsv", b"a\tb\n1\t2")["extractedText"])
+        self.assertEqual(p.process("cau-hinh.yml", "ten: Phúc".encode())["mimeType"], "application/yaml")
+
+    def test_file_without_extension_is_sniffed(self):
+        result = p.process("tep-zalo", "Nội dung không đuôi".encode())
+        self.assertEqual(result["fileName"], "tep-zalo.txt"); self.assertIn("không đuôi", result["extractedText"])
+        docx = archive([("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Tờ trình</w:t></w:r></w:p></w:body></w:document>')])
+        result = p.process("tep-zalo.bin", docx)
+        self.assertEqual(result["fileName"], "tep-zalo.bin.docx"); self.assertIn("Tờ trình", result["extractedText"])
+        self.assertEqual(p.sniff_ext(b"%PDF-1.7"), "pdf"); self.assertEqual(p.sniff_ext(b"ID3\x04"), "mp3")
+
+    def test_audio_video_rar_are_reported_not_failed(self):
+        audio = p.process("ghi-am.m4a", b"\x00\x00\x00\x20ftypM4A rest")
+        self.assertEqual(audio["processingState"], "unsupported"); self.assertEqual(audio["fileKind"], "audio")
+        self.assertIn("contentBase64", audio)
+        video = p.process("clip.mp4", b"\x00\x00\x00\x20ftypisom")
+        self.assertEqual(video["fileKind"], "video"); self.assertNotIn("contentBase64", video)
+        rar = p.process("hop.rar", b"Rar!\x1a\x07\x00")
+        self.assertEqual(rar["fileKind"], "archive"); self.assertIn("ZIP", rar["processingError"])
+
+    def test_executable_is_refused(self):
+        with self.assertRaises(p.FileError): p.process("chay.exe", b"MZ\x90\x00")
+        with self.assertRaises(p.FileError): p.checked_zip(archive([("a.txt", "x"), ("b.bat", "del")]))
+
+    def test_zip_keeps_going_past_unreadable_member(self):
+        data = archive([("bao-cao.txt", "Báo cáo quý".encode()), ("ghi-am.mp3", b"ID3\x04rest")])
+        result = p.process("hop.zip", data)
+        self.assertIn("Báo cáo quý", result["extractedText"]); self.assertIn("chưa đọc được", result["extractedText"])
+        skipped = [m for m in result["members"] if m.get("skipped")]
+        self.assertEqual([m["name"] for m in skipped], ["ghi-am.mp3"])
+        with self.assertRaises(p.FileError): p.process("rong.zip", archive([("a.mp3", b"ID3"), ("b.mov", b"x")]))

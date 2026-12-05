@@ -15,6 +15,15 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.10.0: đọc mọi loại tệp như Zalo Javis
+
+- Đọc thêm JSON, TSV, LOG, YAML, XML, HTML (bỏ script/style), RTF, ODT/ODS/ODP (qua LibreOffice), ảnh GIF, BMP, TIFF (OCR khung đầu).
+- Tệp không đuôi hoặc đuôi lạ được nhận diện theo byte đầu (PDF, ảnh, Word/Excel/PowerPoint, ZIP, RTF, âm thanh, chữ thường).
+- Tệp chưa trích được chữ (âm thanh, video, RAR/7Z/GZ/TAR, loại lạ) không còn báo lỗi: trả `processingState: "unsupported"`, `fileKind` (audio/video/archive/other) và lời nói thật cho người dùng. Âm thanh kèm nguyên tệp (tối đa 10 MiB) để FineAI tự chuyển giọng nói thành chữ.
+- Tệp chạy được (exe, bat, js, apk...) bị từ chối, kể cả trong ZIP.
+- ZIP có tệp con chưa đọc được vẫn đọc các tệp còn lại; tệp con bỏ qua được đánh dấu `skipped` và `reason` trong `members`. Dấu MẬT vẫn chặn cả gói.
+- Tải tệp từ Zalo: máy chủ trả 202 hoặc 200 rỗng (tệp chưa sẵn sàng) thì tự hỏi lại sau 0,8 / 1,5 / 2,5 / 4 giây, trong 45 giây.
+
 ## v1.9.4: danh sách tệp trong ZIP
 
 - Tệp ZIP gửi qua Zalo nay kèm `archive: true` và `members` (tên, dung lượng, số ký tự đọc được của từng tệp) để FineAI hỏi "Giải nén / Giải nén và Lưu" trước khi xử lý tiếp. Không đổi giới hạn an toàn ZIP (20 tệp, 20 MiB giải nén, không ZIP lồng).

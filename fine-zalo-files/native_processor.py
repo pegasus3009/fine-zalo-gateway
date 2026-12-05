@@ -138,9 +138,15 @@ def checked_zip(data, office=False):
             if entry.file_size > MAX_FILE or total > MAX_TOTAL or entry.file_size > max(1, entry.compress_size) * MAX_RATIO:
                 raise FileError("ZIP vượt dung lượng giải nén 20 MiB hoặc tỷ lệ nén 100 lần.")
             if not office:
-                ext = safe_name(PurePosixPath(name).name)
+                import processor as legacy
+                try:
+                    ext = legacy.ext_of(legacy.name_ok(PurePosixPath(name).name))
+                except legacy.FileError as error:
+                    raise FileError(str(error)) from None
                 if ext == "zip":
                     raise FileError("Không xử lý ZIP lồng nhau.")
+                if ext in legacy.BLOCKED:
+                    raise FileError("ZIP chứa tệp chạy được (" + ext + "); không nhận.")
             # Bounded reads, CRC verification, no extraction to filesystem.
             with archive.open(entry) as stream:
                 content = stream.read(MAX_FILE + 1)
@@ -292,11 +298,38 @@ def document_units(name, data, work, deadline, chunk_chars=60000):
     if not data or len(data) > MAX_FILE:
         raise FileError('File rỗng hoặc vượt 10 MiB.')
     if ext == 'zip':
+        import processor as legacy
         units = []
         for index, (member, content) in enumerate(checked_zip(data)):
             child = work / str(index); child.mkdir(mode=0o700)
-            for label, reader in document_units(PurePosixPath(member).name, content, child, deadline, chunk_chars):
-                units.append((f'{member} · {label}', reader))
+            member_name, member_ext = legacy.typed(PurePosixPath(member).name, content)
+
+            def skipped(reason):
+                return lambda reason=reason: ('[Tệp này chưa đọc được: ' + reason + ']', False)
+
+            def legacy_reader(member_name=member_name, content=content, child=child):
+                def read():
+                    try:
+                        return legacy.extract(member_name, content, child, deadline), False
+                    except legacy.FileError as error:
+                        if 'MẬT' in str(error):
+                            raise FileError(str(error)) from None
+                        return '[Tệp này chưa đọc được: ' + str(error) + ']', False
+                return read
+            # Một tệp con không đọc được không làm hỏng cả ZIP (v1.10.0); MẬT vẫn chặn cả gói.
+            if member_ext in MIME:
+                try:
+                    for label, reader in document_units(member_name, content, child, deadline, chunk_chars):
+                        units.append((f'{member} · {label}', reader))
+                except FileError as error:
+                    if 'MẬT' in str(error):
+                        raise
+                    units.append((f'{member} · bỏ qua', skipped(str(error))))
+            elif member_ext in legacy.MIME:
+                units.append((f'{member} · nội dung', legacy_reader()))
+            else:
+                kind = legacy.MEDIA.get(member_ext, ('other',))[0]
+                units.append((f'{member} · bỏ qua', skipped(legacy.UNSUPPORTED_TEXT[kind])))
         return units
     if ext == 'pdf':
         if os.environ.get('FINE_FILE_SANDBOX') != '1':

@@ -2,7 +2,8 @@ import path from 'node:path';
 
 import { receiveZaloFile, acknowledgeZaloFile } from '../fine-zalo-files/gateway-files.mjs';
 
-const TYPES = /\.(docx?|xlsx?|pptx?|csv|pdf|png|jpe?g|webp|zip|txt|md)$/i;
+// v1.10.0: mọi tệp đọc được hoặc nhận diện được đều đi qua bộ đọc; tệp chưa đọc được nhận lời nói thật, không bị bỏ.
+const TYPES = /\.(docx?|xlsx?|pptx?|csv|tsv|pdf|png|jpe?g|webp|gif|bmp|tiff?|zip|rar|7z|gz|tar|txt|md|json|log|ya?ml|xml|html?|rtf|od[tsp]|mp3|m4a|aac|ogg|oga|opus|wav|amr|flac|mp4|mov|3gp|webm|mkv|avi)$/i;
 const EXT_BY_MIME = {
   'application/pdf': 'pdf',
   'application/msword': 'doc',
@@ -18,6 +19,15 @@ const EXT_BY_MIME = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/webp': 'webp',
+  'image/gif': 'gif',
+  'application/json': 'json',
+  'text/html': 'html',
+  'application/rtf': 'rtf',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/ogg': 'ogg',
+  'audio/amr': 'amr',
+  'video/mp4': 'mp4',
 };
 
 function cleanName(value) {
@@ -74,7 +84,7 @@ export function gatewayFile(message) {
   const url = file.url || file.href || file.downloadUrl || '';
   const name = attachmentName(file, message, url);
   const kind = String(file.type || message.type || file.mimeType || message.mimeType || '');
-  if (name && (TYPES.test(name) || /file|document|attachment/i.test(kind))) {
+  if (name && (TYPES.test(name) || /file|document|attachment|voice|audio|video/i.test(kind))) {
     return { fileName: name, url, ...(file.contentBase64 ? { contentBase64: file.contentBase64 } : {}) };
   }
   if (/photo|image/i.test(kind) && (url || file.contentBase64)) {
