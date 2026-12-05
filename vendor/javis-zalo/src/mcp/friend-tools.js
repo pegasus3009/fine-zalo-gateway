@@ -68,6 +68,31 @@ function errorCode(e) {
     return m ? m[0] : "";
 }
 
+/**
+ * zca-js `friend_event` (type 0 = FriendEventType.ADD: hai bên vừa thành bạn bè) → một mục trong bộ đệm tin của
+ * chat riêng với người đó, để FINE biết khách đã chấp nhận lời mời và bắt đầu chào, hướng dẫn (gateway v1.12.0).
+ * Trả null với các loại sự kiện khác (gỡ bạn, lời mời, chặn...) và khi thiếu uid.
+ */
+export function friendAddedToBufferMessage(event, now = Date.now()) {
+    if (!event || event.type !== 0 || event.isSelf === true) return null;
+    const data = event.data;
+    const uid = String(event.threadId || (typeof data === "string" ? data : data?.userId || data?.uid || data?.fromUid) || "");
+    if (!/^\d{5,30}$/.test(uid)) return null;
+    return {
+        id: `friend:${uid}:${now}`,
+        threadId: uid,
+        threadType: "dm",
+        senderId: uid,
+        senderName: null,
+        text: "[friend_added]",
+        timestamp: now,
+        type: "friend_added",
+        attachment: null,
+        replyTo: null,
+        event: { kind: "friend_added", time: now },
+    };
+}
+
 function ok(result) {
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
 }

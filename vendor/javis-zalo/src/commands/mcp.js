@@ -15,6 +15,7 @@ import { HistoryStore } from "../mcp/history-store.js";
 import { HEARTBEAT_MS, SyncLog } from "../mcp/sync-log.js";
 import { reconnectDelay } from "../mcp/reconnect.js";
 import { guardHandler, listenerErrorLogger, replayFeedFrom } from "../mcp/replay-feed.js";
+import { friendAddedToBufferMessage } from "../mcp/friend-tools.js";
 import { ThreadFilter } from "../mcp/thread-filter.js";
 import { loadMCPConfig, parseDuration } from "../mcp/mcp-config.js";
 import { normalizeMessage, toHistoryMessage } from "../mcp/message-normalize.js";
@@ -414,6 +415,17 @@ export function registerMCPCommands(program) {
                         if (!filter.shouldWatch(entry.threadId, entry.threadType)) return;
                         buffer.push(entry.threadId, entry);
                         console.error(`[mcp] Buffered reaction in ${entry.threadType} ${entry.threadId}`);
+                    }),
+                );
+
+                // Gateway v1.12.0: khách chấp nhận lời mời kết bạn của nick Lễ tân → báo FINE để chào và hướng dẫn.
+                api.listener.on(
+                    "friend_event",
+                    guardHandler("friend event", (event) => {
+                        const entry = friendAddedToBufferMessage(event);
+                        if (!entry) return;
+                        buffer.push(entry.threadId, entry);
+                        console.error("[mcp] Buffered friend_added");
                     }),
                 );
 

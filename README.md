@@ -15,6 +15,11 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.12.0: báo FineAI khi khách chấp nhận kết bạn
+
+- Khi một người chấp nhận lời mời kết bạn của nick (sự kiện `friend_event` loại thêm bạn của zca-js), bộ đệm tin có thêm một mục trong chat riêng với người đó: `type: "friend_added"`, `text: "[friend_added]"`, `event.kind: "friend_added"`. Mục này đi theo đường đẩy tin sang FineAI như mọi tin khác, để FineAI chào và hướng dẫn khách mới ngay, không phải chờ khách nhắn trước.
+- Các loại sự kiện bạn bè khác (gỡ bạn, chặn, lời mời mới) không được đẩy.
+
 ## v1.11.0: công cụ cho nick Lễ tân (cho thuê Trợ lý Zalo FINE)
 
 - `zalo_find_user_by_phone {phone}`: tìm Zalo theo số di động Việt Nam (+84…, 84…, 0…). Trả `{found:true, uid, displayName, avatar}` hoặc `{found:false}` khi số chưa có Zalo hoặc người đó tắt cho tìm bằng số. Tối đa 20 lượt/giờ/nick (`ZALO_FIND_PER_HOUR`).
