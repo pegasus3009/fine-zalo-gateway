@@ -15,6 +15,10 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.10.1: /health báo đúng phiên bản
+
+- Số phiên bản trên `/health` đọc từ `package.json`. Từ v1.9.4 tới v1.10.0 trang này vẫn ghi cứng "1.9.3" dù ảnh mới đã chạy.
+
 ## v1.10.0: đọc mọi loại tệp như Zalo Javis
 
 - Đọc thêm JSON, TSV, LOG, YAML, XML, HTML (bỏ script/style), RTF, ODT/ODS/ODP (qua LibreOffice), ảnh GIF, BMP, TIFF (OCR khung đầu).

@@ -511,6 +511,8 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 // Kiểm tra đường ra máy chủ Zalo qua IPv4/IPv6 (kết quả giữ 60s, không lộ dữ liệu nick).
 app.get("/net-check", async (_req, res) => { res.json(await netCheck()); });
 
+// Số phiên bản đọc từ package.json (v1.10.1): trước đây ghi cứng nên /health báo sai sau mỗi lần nâng cấp.
+const GATEWAY_VERSION = (() => { try { return JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version || "?"; } catch { return "?"; } })();
 app.get("/health", (req, res) => {
     const states = [...pushState.values()];
     // FINE gọi kèm GATEWAY_SECRET → thêm id kết nối và giờ đẩy tin riêng từng nick (để phát hiện realtime chậm).
@@ -518,7 +520,7 @@ app.get("/health", (req, res) => {
     const trusted = SECRET && safeEq((req.headers.authorization || "").replace(/^Bearer\s+/i, ""), SECRET);
     res.json({
         ok: true,
-        version: "1.9.3",
+        version: GATEWAY_VERSION,
         tasks: taskConsumer ? { ...taskConsumer.stats(), lastError: taskError } : { disabled: true, lastError: taskError },
         accounts: conns.length,
         running: conns.filter((c) => procs.get(c.id)?.ready).length,
