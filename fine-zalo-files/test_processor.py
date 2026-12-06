@@ -205,6 +205,25 @@ class LocalOCRTests(unittest.TestCase):
         with patch.dict(os.environ, {"FINE_FILE_SANDBOX": "1"}):
             with self.assertRaises(p.FileError): p.process("too-many.pdf", out.getvalue())
 
+class UrlDiagnosticTests(unittest.TestCase):
+    def test_unknown_host_names_host_only(self):
+        with self.assertRaises(p.FileError) as ctx:
+            p.validate_url("https://big-file.example-cdn.vn/secret/path?token=abc", resolver=lambda *a, **k: [(0, 0, 0, "", ("1.1.1.1", 443))])
+        message = str(ctx.exception)
+        self.assertIn("big-file.example-cdn.vn", message)
+        self.assertNotIn("token", message)
+        self.assertNotIn("secret", message)
+
+    def test_http_scheme_reported(self):
+        with self.assertRaises(p.FileError) as ctx:
+            p.validate_url("http://zalo.me/f", resolver=lambda *a, **k: [(0, 0, 0, "", ("1.1.1.1", 443))])
+        self.assertIn("giao thức: http", str(ctx.exception))
+
+    def test_private_address_reported(self):
+        with self.assertRaises(p.FileError) as ctx:
+            p.validate_url("https://f.zdn.vn/x", resolver=lambda *a, **k: [(0, 0, 0, "", ("10.0.0.5", 443))])
+        self.assertIn("mạng nội bộ", str(ctx.exception))
+
 if __name__ == "__main__": unittest.main()
 def xlsx(sheets, shared=()):
     """sheets: list of (name, state, rows) where rows are lists of (ref, type, value)."""

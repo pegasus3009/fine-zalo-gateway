@@ -15,6 +15,11 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.12.2: báo rõ máy chủ tệp bị từ chối
+
+- Khi đường tải tệp Zalo bị từ chối, lỗi nay nêu lý do và tên máy chủ (không kèm đường dẫn hay tham số): "Máy chủ tệp lạ, chưa nằm trong danh sách Zalo cho phép (máy chủ: …)", "giao thức: http", hoặc "trỏ vào mạng nội bộ". Vì: một PDF lớn ngày 06/12 bị từ chối mà không biết Zalo dùng máy chủ nào.
+- Danh sách máy chủ cho phép giữ nguyên; thêm máy chủ mới chỉ sau khi xem tên thật.
+
 ## v1.12.1: ZIP nhiều tệp (lịch tuần cả năm)
 
 - Một ZIP đính kèm nay nhận tới 100 tệp (trước 20), không tính thư mục; tổng giải nén 50 MiB (trước 20 MiB); tổng chữ đọc được 1.000.000 ký tự (trước 500.000). Vì: một năm lịch làm việc tuần là khoảng 50 tệp.

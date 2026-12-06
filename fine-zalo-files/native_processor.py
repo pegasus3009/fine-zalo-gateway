@@ -50,14 +50,33 @@ def validate_url(value, resolver=socket.getaddrinfo):
         url = urllib.parse.urlsplit(value)
         host = (url.hostname or "").lower()
         allowed_host = bool(FILE_CDN_HOST.fullmatch(host)) or any(host == d or host.endswith("." + d) for d in CDNS)
-        if url.scheme != "https" or url.username or url.password or url.port not in (None, 443) or url.fragment or not allowed_host:
-            raise ValueError()
+        if url.scheme != "https" or url.username or url.password or url.port not in (None, 443) or url.fragment:
+            raise ValueError("scheme")
+        if not allowed_host:
+            raise ValueError("host")
         addresses = list(dict.fromkeys(row[4][0] for row in resolver(host, 443, type=socket.SOCK_STREAM)))
         if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
-            raise ValueError()
+            raise ValueError("private")
         return host, urllib.parse.urlunsplit(("", "", url.path or "/", url.query, "")), addresses[0]
+    except Exception as error:
+        raise FileError(url_error(value, error)) from None
+
+def url_error(value, error):
+    """Lý do từ chối kèm tên máy chủ (không kèm đường dẫn hay tham số) để tra được CDN mới của Zalo."""
+    try:
+        parts = urllib.parse.urlsplit(str(value))
+        host = re.sub(r"[^a-z0-9.-]", "", (parts.hostname or "").lower())[:80] or "không rõ"
+        scheme = re.sub(r"[^a-z]", "", (parts.scheme or "").lower())[:8] or "không rõ"
     except Exception:
-        raise FileError("Đường tải file không hợp lệ hoặc trỏ vào mạng nội bộ.") from None
+        host, scheme = "không rõ", "không rõ"
+    reason = str(error) if isinstance(error, ValueError) else ""
+    if reason == "host":
+        return f"Máy chủ tệp lạ, chưa nằm trong danh sách Zalo cho phép (máy chủ: {host})."
+    if reason == "private":
+        return f"Đường tải file trỏ vào mạng nội bộ (máy chủ: {host})."
+    if reason == "scheme":
+        return f"Đường tải file không hợp lệ (giao thức: {scheme}, máy chủ: {host})."
+    return "Đường tải file không hợp lệ hoặc trỏ vào mạng nội bộ."
 
 def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection):
     deadline = time.monotonic() + 30
