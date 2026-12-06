@@ -38,11 +38,35 @@ export function resolveContent(rawContent, msgType) {
 export function extractReplyTo(msg) {
     const q = msg.data?.quote;
     if (!q) return null;
+    const attachment = extractQuoteAttachment(q);
     return {
         senderId: q.ownerId ?? null,
         senderName: q.fromD ?? null,
         text: q.msg ?? null,
         msgId: q.globalMsgId !== null && q.globalMsgId !== undefined ? String(q.globalMsgId) : null,
+        ...(attachment ? { attachment } : {}),
+    };
+}
+
+/**
+ * FINE gateway 1.14.0: the quoted message's file (`quote.attach` is Zalo's JSON string with `href`/`title`), so a
+ * reply that quotes a file can be read again from that file. Null when the quote carries no link.
+ * @param {object} q - zca-js TQuote
+ * @returns {{ type: string|null, url: string, description: string|null } | null}
+ */
+export function extractQuoteAttachment(q) {
+    let attach = q?.attach;
+    if (typeof attach === "string") {
+        if (!attach.trim().startsWith("{")) return null;
+        try { attach = JSON.parse(attach); } catch { return null; }
+    }
+    if (!attach || typeof attach !== "object") return null;
+    const url = typeof attach.href === "string" ? attach.href : typeof attach.hdUrl === "string" ? attach.hdUrl : null;
+    if (!url || !/^https:\/\//i.test(url)) return null;
+    return {
+        type: q.cliMsgType !== undefined && q.cliMsgType !== null ? String(q.cliMsgType) : null,
+        url,
+        description: typeof attach.title === "string" && attach.title.trim() ? attach.title.trim() : null,
     };
 }
 

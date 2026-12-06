@@ -22,3 +22,32 @@ describe('javis-zalo gateway attachment integration', () => {
     expect(result.message).toBeNull();
   });
 });
+import { quotedGatewayFile } from './file-messages.mjs';
+import { extractQuoteAttachment } from '../vendor/javis-zalo/src/mcp/message-normalize.js';
+
+describe('v1.14.0 quoted files', () => {
+  const quote = { ownerId: '1', cliMsgType: 46, globalMsgId: 8568659192038, attach: JSON.stringify({ title: 'Luật Đất đai -compressed.pdf', href: 'https://file-stal-1.dlfl.vn/x?sig=secret' }) };
+  it('reads href/title from the zca quote attach JSON', () => {
+    expect(extractQuoteAttachment(quote)).toEqual({ type: '46', url: 'https://file-stal-1.dlfl.vn/x?sig=secret', description: 'Luật Đất đai -compressed.pdf' });
+    expect(extractQuoteAttachment({ attach: '' })).toBeNull();
+    expect(extractQuoteAttachment({ attach: 'not json' })).toBeNull();
+    expect(extractQuoteAttachment({ attach: JSON.stringify({ href: 'http://insecure' }) })).toBeNull();
+  });
+  it('a "." reply quoting a file re-reads that file; images are not re-downloaded', () => {
+    const msg = { id: '9', threadId: 't', text: '.', replyTo: { msgId: '8568659192038', attachment: extractQuoteAttachment(quote) } };
+    expect(quotedGatewayFile(msg)).toMatchObject({ fileName: 'Luật Đất đai -compressed.pdf', quoted: true, quotedMsgId: '8568659192038' });
+    const photo = { replyTo: { msgId: '1', attachment: { url: 'https://f.zdn.vn/a.jpg', description: 'a.jpg' } } };
+    expect(quotedGatewayFile(photo)).toBeNull();
+  });
+  it('publishes the quoted file on the reply without the signed link, and never drops the reply', async () => {
+    const msg = { id: '9', threadId: 't', threadType: 'dm', text: '.', replyTo: { msgId: '8568659192038', attachment: extractQuoteAttachment(quote) } };
+    let seen;
+    const done = await prepareGatewayMessage({ id: 'nick', owner: 'owner' }, msg, '/private/data', async () => {}, async (event, file) => { seen = file; return { key: 'k', attachment: { fileName: file.fileName, processingState: 'done', extractedText: 'Điều 1' } }; });
+    expect(seen.key).toBe('quote:8568659192038');
+    expect(done.message.attachments[0]).toMatchObject({ quoted: true, quotedMsgId: '8568659192038', extractedText: 'Điều 1' });
+    expect(JSON.stringify(done.message)).not.toContain('sig=secret');
+    const again = await prepareGatewayMessage({ id: 'nick', owner: 'owner' }, msg, '/private/data', async () => {}, async () => ({ duplicate: true }));
+    expect(again.message.text).toBe('.');
+    expect(again.message.attachments).toBeUndefined();
+  });
+});

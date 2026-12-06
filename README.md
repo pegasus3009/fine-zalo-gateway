@@ -15,6 +15,13 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.14.0: trả lời trích dẫn một tệp thì đọc lại tệp đó
+
+- Tin trả lời có trích dẫn (quote) một TỆP, dù chữ chỉ là "." hay bất kỳ gì, được gateway đọc lại tệp từ link của trích dẫn (`quote.attach` của Zalo) rồi gửi sang FINE như tệp của chính tin trả lời, kèm `quoted: true` và `quotedMsgId`. Vì: tệp từng lỗi (giới hạn cũ, bộ đọc bận) cần đọc lại mà không bắt gửi lại.
+- Link trích dẫn đã hết hạn thì trả lỗi tệp bình thường ("CDN không cho tải file hoặc URL đã hết hạn") để FINE xin gửi lại.
+- Ảnh trích dẫn không tải lại. Link ký của tệp trích dẫn không bao giờ gửi sang FINE; `replyTo.attachment` chỉ còn tên và loại.
+- javis-zalo: `replyTo.attachment` {type, url, description} lấy từ `quote.attach`.
+
 ## v1.13.1: lỗi link Google Drive hiện đúng lý do
 
 - `/fetch-link` luôn trả `fileName` ("Tệp Google Drive" khi chưa tải được) và `mimeType` kể cả khi lỗi, để FINE hiện nguyên văn lý do (link riêng tư, vượt 30 MiB…) thay vì câu chung "Gateway chưa trả thông tin tệp". Lỗi được ghi một dòng vào log gateway (không kèm link).

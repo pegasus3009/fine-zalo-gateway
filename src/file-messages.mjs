@@ -94,8 +94,36 @@ export function gatewayFile(message) {
   return null;
 }
 
+const IMAGE_NAME = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i;
+
+/**
+ * v1.14.0: a reply that quotes an earlier FILE (any text, even ".") re-reads that file from the quote's link, so a
+ * file that failed before (old limits, busy reader) is read again. Images are not re-downloaded on quote.
+ * Returns null when the quote has no file link; an expired link comes back as a normal file error.
+ */
+export function quotedGatewayFile(message) {
+  const q = message?.replyTo;
+  const att = q && typeof q === 'object' ? q.attachment : null;
+  if (!att || typeof att !== 'object' || !att.url || message.attachment) return null;
+  const file = gatewayFile({ attachment: { url: att.url, description: att.description, type: 'share.file' } });
+  if (!file || IMAGE_NAME.test(file.fileName) || !TYPES.test(file.fileName)) return null;
+  return { ...file, quoted: true, quotedMsgId: q.msgId ? String(q.msgId) : null };
+}
+
 export async function prepareGatewayMessage(connection, message, dataDir, onState, receiver = receiveZaloFile) {
   const base = { ...message, msgId: String(message.msgId || message.id || message.cliMsgId || ''), threadType: message.threadType === 'dm' ? 0 : message.threadType === 'group' ? 1 : message.threadType };
+  // The quoted file's signed link never travels to FINE; only its name and type.
+  if (base.replyTo?.attachment) base.replyTo = { ...base.replyTo, attachment: { type: base.replyTo.attachment.type ?? null, description: base.replyTo.attachment.description ?? null } };
+  const quoted = gatewayFile(message) ? null : quotedGatewayFile(message);
+  if (quoted) {
+    const { quoted: _q, quotedMsgId, ...file } = quoted;
+    const result = await receiver({ owner: connection.owner, connectionId: connection.id, msgId: base.msgId, threadId: String(message.threadId || '') }, { ...file, key: `quote:${quotedMsgId || file.fileName}` }, { stateDir: path.join(dataDir, 'file-journal'), onState });
+    // An already-delivered quote is published without the file, never dropped: the reply text still matters.
+    if (!result.attachment) return { message: base, keys: [] };
+    base.attachments = [{ mimeType: 'application/octet-stream', ...result.attachment, quoted: true, quotedMsgId }];
+    if (Buffer.byteLength(JSON.stringify(base)) > 14900000) base.attachments = [{ fileName: file.fileName, mimeType: 'application/octet-stream', processingState: 'error', processingError: 'File và văn bản vượt giới hạn webhook 15 MB; hãy chia nhỏ file.', quoted: true, quotedMsgId }];
+    return { message: base, keys: result.key ? [result.key] : [] };
+  }
   const file = gatewayFile(message);
   if (!file) return { message: base, keys: [] };
   const result = await receiver({ owner: connection.owner, connectionId: connection.id, msgId: base.msgId, threadId: String(message.threadId || '') }, file, { stateDir: path.join(dataDir, 'file-journal'), onState });
