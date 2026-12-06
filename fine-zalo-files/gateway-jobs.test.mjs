@@ -67,3 +67,21 @@ describe('Current gateway native job adapter', () => {
     } finally { await s.clean(); }
   });
 });
+describe('v1.13.0 long documents', () => {
+  it('continues a paused job automatically instead of failing the attachment', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'fine-native-paused-'));
+    try {
+      const states = ['paused', 'paused', 'done'];
+      const processor = vi.fn(async (_key, action) => {
+        if (action === 'upload') return { ok: true, job: { state: 'pending' } };
+        if (action === 'continue') return { ok: true, started: true };
+        if (action === 'result') return { ok: true, fileName: 'Luat.pdf', extractedText: 'Điều 1', processingState: 'done' };
+        return { ok: true, job: { state: states.shift() } };
+      });
+      const event = { owner: 'o', connectionId: 'c', threadId: '1', msgId: 'm' };
+      const result = await receiveNativeAttachment(stateDir, event, 'c'.repeat(64), { fileName: 'Luat.pdf', contentBase64: 'QUJD' }, processor);
+      expect(result.processingState).toBe('done');
+      expect(processor.mock.calls.filter(c => c[1] === 'continue')).toHaveLength(2);
+    } finally { await rm(stateDir, { recursive: true, force: true }); }
+  }, 15000);
+});

@@ -633,6 +633,23 @@ api.post("/connections/:id/files", wrap(async (req, res) => {
     if (b.includeContent === false) delete att.contentBase64;
     res.json({ duplicate: r.duplicate, attachment: att });
 }));
+// v1.13.0: đọc tệp từ link Google Drive/Docs CÔNG KHAI mà chủ gửi trong chat (tin chat.recommended hoặc chữ có link).
+// Nhận {msgId, threadId, url}. Chỉ máy chủ Google cố định, HTTPS, IP ghim; link riêng tư báo lỗi rõ, không đăng nhập.
+// Trả cùng dạng /files: {duplicate, attachment:{fileName, mimeType, extractedText, processingState, contentBase64?}}.
+api.post("/connections/:id/fetch-link", wrap(async (req, res) => {
+    const c = connFor(req);
+    const b = req.body || {};
+    const msgId = String(b.msgId || "");
+    const threadId = String(b.threadId || "");
+    const url = String(b.url || "").trim();
+    if (!/^\d{1,40}$/.test(msgId) || !/^\d{1,40}$/.test(threadId)) throw httpError(400, "Thiếu msgId/threadId hợp lệ của tin có link.");
+    if (url.length > 2048 || !/^https:\/\/(?:drive|docs)\.google\.com\//i.test(url)) throw httpError(400, "Chỉ nhận link https://drive.google.com/… hoặc https://docs.google.com/…");
+    const linkKey = crypto.createHash("sha256").update(url).digest("hex").slice(0, 24);
+    const r = await receiveZaloFile({ owner: c.owner || "owner", connectionId: c.id, msgId, threadId }, { fileName: "google-drive-link", driveUrl: url, key: `drive:${msgId}:${linkKey}` }, { stateDir: path.join(DATA, "file-journal") });
+    const att = r.attachment || { fileName: "google-drive-link", processingState: "error", processingError: "Link này đã được đọc trước đó." };
+    if (b.includeContent === false) delete att.contentBase64;
+    res.json({ duplicate: r.duplicate, attachment: { ...att, source: "google-drive" } });
+}));
 // Gửi ảnh do FINE tạo vào Zalo: nhận contentBase64 (ưu tiên) hoặc url https, ghi vào outbox
 // riêng của tài khoản rồi gọi zalo_send_file (vẫn chịu lọc quyền của kết nối), xoá tệp sau khi gửi.
 api.post("/connections/:id/send-image", wrap(async (req, res) => {

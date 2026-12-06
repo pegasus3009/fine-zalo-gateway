@@ -1,3 +1,3 @@
 - Run this package only beside the VPS gateway; never import it into the website. Why: native OCR and original documents remain local.
-- Download only Zalo CDN HTTPS URLs using DNS-pinned connections; run document parsing in a network-disabled, resource-limited container. Why: prevent SSRF and document-triggered egress.
+- Download only Zalo CDN HTTPS URLs, plus public Google Drive/Docs links through the fixed Google host list in google_drive.py (owner request 2026-12-06), always with DNS-pinned connections and no cookies or credentials; run document parsing in a network-disabled, resource-limited container. Why: prevent SSRF and document-triggered egress.
 - The gateway owns sender/connection authorization, signature publication and retry decisions; adapters claim each attachment before processing and never send Zalo messages. Why: no guessed gateway API, autonomous bills or duplicate actions.

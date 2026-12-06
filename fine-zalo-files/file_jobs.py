@@ -60,9 +60,9 @@ class Jobs:
 
     def create(self, key, name, data):
         folder = self.folder(key)
-        p.safe_name(name)
-        if not data or len(data) > p.MAX_FILE:
-            raise p.FileError('File rỗng hoặc vượt 10 MiB.')
+        limit = p.size_limit(p.safe_name(name))
+        if not data or len(data) > limit:
+            raise p.FileError(p.size_error(limit))
         checksum = hashlib.sha256(data).hexdigest()
         self.prune()
         folder.mkdir(mode=0o700, exist_ok=True)
@@ -196,8 +196,10 @@ class Jobs:
             rows = db.execute('SELECT label,text FROM units WHERE job=? ORDER BY seq', (key,)).fetchall()
         text = '\n\n'.join(f"## {r['label']}\n{r['text']}" for r in rows)
         data = (self.folder(key) / 'source').read_bytes()
+        # Tệp trên 10 MiB chỉ trả chữ đã đọc, không kèm bản gốc (tin đẩy sang FINE giới hạn 15 MB).
+        original = {'contentBase64': base64.b64encode(data).decode('ascii')} if len(data) <= p.MAX_FILE else {'originalOmitted': True}
         out = {'ok': True, 'fileName': status['fileName'], 'mimeType': p.MIME[p.safe_name(status['fileName'])],
-               'contentBase64': base64.b64encode(data).decode('ascii'), 'extractedText': text,
+               **original, 'sizeBytes': len(data), 'extractedText': text,
                'processingState': 'done', 'job': status}
         if p.safe_name(status['fileName']) == 'zip':
             # Danh sách tệp trong ZIP để FINE hỏi "Giải nén / Giải nén và Lưu" trước khi xử lý tiếp.

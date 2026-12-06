@@ -24,7 +24,12 @@ MAX_TOTAL = 50 * 1024 * 1024
 MAX_FILES = 100  # tệp thật (không tính thư mục) trong một ZIP đính kèm
 MAX_ENTRIES = 300
 MAX_TEXT = 2000000
-MAX_PAGES = 80
+MAX_PAGES = 400  # v1.13.0: PDF/slide tới 400 trang; trang scan cần OCR tối đa MAX_OCR_PAGES
+MAX_OCR_PAGES = 80
+MAX_DOC = 30 * 1024 * 1024  # v1.13.0: tài liệu chữ tới 30 MiB; ảnh, ZIP giữ 10 MiB
+MAX_REQUEST = 45_000_000
+DOWNLOAD_SECONDS = 90
+DOC_TYPES = {"pdf", "doc", "docx", "xlsx", "pptx", "txt", "md"}
 MAX_RATIO = 100
 TIMEOUT = 120
 MIME = {"doc": "application/msword", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "zip": "application/zip"}
@@ -36,6 +41,13 @@ MAX_REDIRECTS = 3
 
 class FileError(Exception):
     pass
+
+def size_limit(ext):
+    """Tài liệu chữ 30 MiB; ảnh, ZIP và tệp con trong ZIP 10 MiB."""
+    return MAX_DOC if ext in DOC_TYPES else MAX_FILE
+
+def size_error(limit):
+    return f"File rỗng hoặc vượt {limit // (1024 * 1024)} MiB."
 
 def safe_name(value):
     if not isinstance(value, str) or not value or len(value) > 180 or re.search(r"[\\/:\x00-\x1f]", value) or value in (".", ".."):
@@ -78,17 +90,17 @@ def url_error(value, error):
         return f"Đường tải file không hợp lệ (giao thức: {scheme}, máy chủ: {host})."
     return "Đường tải file không hợp lệ hoặc trỏ vào mạng nội bộ."
 
-def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection):
-    deadline = time.monotonic() + 30
+def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection, limit=MAX_FILE):
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
     for _hop in range(MAX_REDIRECTS + 1):
-        result = _download_once(value, resolver, connection_factory, deadline)
+        result = _download_once(value, resolver, connection_factory, deadline, limit)
         if isinstance(result, bytes):
             return result
         # Each redirect target is validated again (HTTPS, exact CDN host, public pinned IP).
         value = urllib.parse.urljoin(value, result)
     raise FileError("Đường tải file chuyển hướng quá nhiều lần.")
 
-def _download_once(value, resolver, connection_factory, deadline):
+def _download_once(value, resolver, connection_factory, deadline, limit=MAX_FILE):
     host, path, address = validate_url(value, resolver)
     conn = connection_factory(host, timeout=30, context=ssl.create_default_context())
     # TLS still verifies the original CDN hostname; the TCP socket uses the validated IP.
@@ -106,23 +118,23 @@ def _download_once(value, resolver, connection_factory, deadline):
         if response.status != 200:
             raise FileError("CDN không cho tải file hoặc URL đã hết hạn.")
         size = response.getheader("Content-Length")
-        if size is not None and (not size.isdecimal() or int(size) > MAX_FILE):
-            raise FileError("File vượt 10 MiB hoặc có độ dài không hợp lệ.")
+        if size is not None and (not size.isdecimal() or int(size) > limit):
+            raise FileError(f"File vượt {limit // (1024 * 1024)} MiB hoặc có độ dài không hợp lệ.")
         if response.getheader("Content-Encoding", "identity") not in ("identity", ""):
             raise FileError("CDN trả dữ liệu nén HTTP không được hỗ trợ.")
         chunks, total = [], 0
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise FileError("Tải file quá thời gian 30 giây.")
+                raise FileError(f"Tải file quá thời gian {DOWNLOAD_SECONDS} giây.")
             if conn.sock:
                 conn.sock.settimeout(remaining)
-            chunk = response.read(min(65536, MAX_FILE + 1 - total))
+            chunk = response.read(min(65536, limit + 1 - total))
             if not chunk:
                 break
             total += len(chunk)
-            if total > MAX_FILE:
-                raise FileError("File vượt 10 MiB.")
+            if total > limit:
+                raise FileError(f"File vượt {limit // (1024 * 1024)} MiB.")
             chunks.append(chunk)
         if not total or size is not None and total != int(size):
             raise FileError("File tải chưa đầy đủ hoặc rỗng.")
@@ -161,7 +173,8 @@ def checked_zip(data, office=False):
             if entry.is_dir():
                 continue
             total += entry.file_size
-            if entry.file_size > MAX_FILE or total > MAX_TOTAL or entry.file_size > max(1, entry.compress_size) * MAX_RATIO:
+            member_limit = MAX_DOC if office else MAX_FILE  # thành phần trong Word/Excel 30 MiB theo tệp mẹ
+            if entry.file_size > member_limit or total > MAX_TOTAL or entry.file_size > max(1, entry.compress_size) * MAX_RATIO:
                 raise FileError("ZIP vượt dung lượng giải nén 50 MiB hoặc tỷ lệ nén 100 lần.")
             if not office:
                 import processor as legacy
@@ -175,8 +188,8 @@ def checked_zip(data, office=False):
                     raise FileError("ZIP chứa tệp chạy được (" + ext + "); không nhận.")
             # Bounded reads, CRC verification, no extraction to filesystem.
             with archive.open(entry) as stream:
-                content = stream.read(MAX_FILE + 1)
-            if len(content) != entry.file_size or len(content) > MAX_FILE:
+                content = stream.read(member_limit + 1)
+            if len(content) != entry.file_size or len(content) > member_limit:
                 raise FileError("ZIP khai báo sai dung lượng hoặc đọc thiếu file.")
             output.append((name, content))
         return output
@@ -214,10 +227,47 @@ def command(args, cwd, deadline, output=None):
     except (OSError, subprocess.CalledProcessError, UnicodeError):
         raise FileError("Bộ đọc/OCR cục bộ chưa sẵn sàng hoặc file không hợp lệ.") from None
 
+def needs_ocr(text):
+    return len(re.sub(r"\s", "", text)) < 25
+
+def pdf_page_count(source, work, deadline):
+    info = command(["pdfinfo", str(source)], work, deadline)
+    pages = re.search(r"^Pages:\s+(\d+)", info, re.M)
+    if not pages or not 1 <= int(pages[1]) <= MAX_PAGES or re.search(r"^Encrypted:\s+yes", info, re.M):
+        raise FileError(f"PDF vượt {MAX_PAGES} trang, mã hóa hoặc không hợp lệ.")
+    return int(pages[1])
+
+def pdf_page_texts(source, count, work, deadline):
+    """Một lần pdftotext cho cả tệp, tách theo \\f; lệch số trang thì đọc lại từng trang."""
+    target = work / "all-pages.txt"
+    command(["pdftotext", "-layout", str(source), str(target)], work, deadline)
+    if target.stat().st_size > 4 * MAX_TEXT:
+        raise FileError("Chữ PDF vượt giới hạn.")
+    parts = target.read_text("utf-8", errors="replace").split("\f")
+    if len(parts) == count + 1 and not parts[-1].strip():
+        parts = parts[:-1]
+    if len(parts) == count:
+        return [part.strip() for part in parts]
+    texts = []
+    for page in range(1, count + 1):
+        one = work / "page.txt"
+        command(["pdftotext", "-f", str(page), "-l", str(page), "-layout", str(source), str(one)], work, deadline)
+        if one.stat().st_size > 4 * MAX_TEXT:
+            raise FileError("Chữ PDF vượt giới hạn.")
+        texts.append(one.read_text("utf-8", errors="replace").strip())
+    return texts
+
+def scanned_pages(texts):
+    scanned = [index for index, text in enumerate(texts) if needs_ocr(text)]
+    if len(scanned) > MAX_OCR_PAGES:
+        raise FileError(f"PDF có {len(scanned)} trang ảnh scan cần nhận dạng chữ, vượt {MAX_OCR_PAGES} trang; anh/chị tách tệp hoặc gửi bản Word giúp em.")
+    return set(scanned)
+
 def extract(name, data, work, deadline):
     ext = safe_name(name)
-    if not data or len(data) > MAX_FILE:
-        raise FileError("File rỗng hoặc vượt 10 MiB.")
+    limit = size_limit(ext)
+    if not data or len(data) > limit:
+        raise FileError(size_error(limit))
     if ext in ("txt", "md"):
         try:
             return bounded_text(data.decode("utf-8-sig"))
@@ -245,30 +295,27 @@ def extract(name, data, work, deadline):
             raise FileError('Chưa có LibreOffice cục bộ để chuyển DOC; tệp gốc vẫn được giữ trong tác vụ.')
         command(["libreoffice", "-env:UserInstallation=file://" + str(work / "lo-profile"), "--headless", "--convert-to", "docx", "--outdir", str(work), str(source)], work, deadline)
         converted = work / "input.docx"
-        if not converted.exists() or converted.stat().st_size > MAX_FILE:
+        if not converted.exists() or converted.stat().st_size > limit:
             raise FileError("Chưa chuyển được DOC sang DOCX.")
         return extract("input.docx", converted.read_bytes(), work, deadline)
     if ext == "pdf":
         if not data.startswith(b"%PDF-"):
             raise FileError("File không đúng định dạng PDF.")
-        info = command(["pdfinfo", str(source)], work, deadline)
-        pages = re.search(r"^Pages:\s+(\d+)", info, re.M)
-        if not pages or not 1 <= int(pages[1]) <= MAX_PAGES or re.search(r"^Encrypted:\s+yes", info, re.M):
-            raise FileError("PDF vượt 80 trang, mã hóa hoặc không hợp lệ.")
+        count = pdf_page_count(source, work, deadline)
+        texts = pdf_page_texts(source, count, work, deadline)
+        scanned = scanned_pages(texts)
         results = []
-        for page in range(1, int(pages[1]) + 1):
-            target = work / "page.txt"
-            command(["pdftotext", "-f", str(page), "-l", str(page), "-layout", str(source), str(target)], work, deadline)
-            if target.stat().st_size > MAX_FILE:
-                raise FileError("Chữ PDF vượt giới hạn.")
-            text = target.read_text("utf-8").strip()
-            if len(re.sub(r"\s", "", text)) < 25:
+        for index, text in enumerate(texts):
+            if index in scanned:
+                if classified(text):
+                    raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
+                page = index + 1
                 command(["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile", "-scale-to", "2400", "-png", str(source), str(work / "page")], work, deadline)
                 text = ocr(work / "page.png", work, deadline)
             results.append(text)
             if classified(text):
                 raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
-            if len("\n\n".join(results)) > MAX_TEXT:
+            if sum(len(part) for part in results) > MAX_TEXT:
                 raise FileError("Văn bản vượt 2.000.000 ký tự; không tự cắt.")
         return bounded_text("\n\n".join(results))
     if ext in ("png", "jpg", "jpeg", "webp"):
@@ -321,8 +368,8 @@ def xlsx_sheets(data):
 def document_units(name, data, work, deadline, chunk_chars=60000):
     """Build readers without OCR execution. PDF pages are individually checkpointable."""
     ext = safe_name(name)
-    if not data or len(data) > MAX_FILE:
-        raise FileError('File rỗng hoặc vượt 10 MiB.')
+    if not data or len(data) > size_limit(ext):
+        raise FileError(size_error(size_limit(ext)))
     if ext == 'zip':
         import processor as legacy
         units = []
@@ -363,18 +410,14 @@ def document_units(name, data, work, deadline, chunk_chars=60000):
         if not data.startswith(b'%PDF-'):
             raise FileError('File không đúng định dạng PDF.')
         source = work / 'input.pdf'; source.write_bytes(data)
-        info = command(['pdfinfo', str(source)], work, deadline)
-        pages = re.search(r'^Pages:\s+(\d+)', info, re.M)
-        if not pages or not 1 <= int(pages[1]) <= MAX_PAGES or re.search(r'^Encrypted:\s+yes', info, re.M):
-            raise FileError('PDF vượt 80 trang, mã hóa hoặc không hợp lệ.')
+        count = pdf_page_count(source, work, deadline)
+        # v1.13.0: chữ của cả tệp lấy một lần (400 trang trong vài giây); mỗi trang vẫn là một phần lưu tiến độ riêng.
+        texts = pdf_page_texts(source, count, work, deadline)
+        scanned = scanned_pages(texts)
         def page_reader(page):
             def read():
-                target = work / f'page-{page}.txt'
-                command(['pdftotext', '-f', str(page), '-l', str(page), '-layout', str(source), str(target)], work, deadline)
-                if target.stat().st_size > MAX_FILE:
-                    raise FileError('Chữ PDF vượt giới hạn.')
-                text = target.read_text('utf-8').strip()
-                used_ocr = len(re.sub(r'\s', '', text)) < 25
+                text = texts[page - 1]
+                used_ocr = (page - 1) in scanned
                 if used_ocr:
                     # Detect a visible text-layer classification BEFORE OCR whenever available.
                     if classified(text):
@@ -384,14 +427,14 @@ def document_units(name, data, work, deadline, chunk_chars=60000):
                     text = ocr(prefix.with_suffix('.png'), work, deadline)
                 return text, used_ocr
             return read
-        return [(f'Trang {page}', page_reader(page)) for page in range(1, int(pages[1]) + 1)]
+        return [(f'Trang {page}', page_reader(page)) for page in range(1, count + 1)]
     texts = []
     if ext == 'pptx':
         files = dict(checked_zip(data, office=True))
         slides = sorted((key for key in files if re.fullmatch(r'ppt/slides/slide\d+\.xml', key)),
                         key=lambda key: int(re.search(r'(\d+)\.xml$', key)[1]))
         if not slides or len(slides) > MAX_PAGES:
-            raise FileError('PPTX không hợp lệ hoặc vượt 80 slide.')
+            raise FileError(f'PPTX không hợp lệ hoặc vượt {MAX_PAGES} slide.')
         for i, key in enumerate(slides):
             root = xml_root(files[key])
             text = '\n'.join(node.text or '' for node in root.iter('{http://schemas.openxmlformats.org/drawingml/2006/main}t'))
@@ -413,8 +456,8 @@ def document_units(name, data, work, deadline, chunk_chars=60000):
 
 def process(name, data):
     ext = safe_name(name)
-    if not data or len(data) > MAX_FILE:
-        raise FileError("File rỗng hoặc vượt 10 MiB.")
+    if not data or len(data) > size_limit(ext):
+        raise FileError(size_error(size_limit(ext)))
     deadline = time.monotonic() + TIMEOUT
     with tempfile.TemporaryDirectory(prefix="fine-zalo-") as directory:
         work = Path(directory)
@@ -433,18 +476,19 @@ def process(name, data):
                 raise FileError("Xử lý file quá 120 giây.")
         combined = bounded_text("\n\n".join(f"# {member}\n\n{text}" for member, text in texts) if ext == "zip" else texts[0][1])
     # Archive stays one attachment: no silent truncation to the webhook's three-file limit.
-    return {"fileName": name, "mimeType": MIME[ext], "contentBase64": base64.b64encode(data).decode("ascii"), "extractedText": combined, "processingState": "done", "memberCount": len(texts), **({"archive": True, "members": listing} if ext == "zip" else {})}
+    original = {"contentBase64": base64.b64encode(data).decode("ascii")} if len(data) <= MAX_FILE else {"originalOmitted": True}
+    return {"fileName": name, "mimeType": MIME[ext], **original, "sizeBytes": len(data), "extractedText": combined, "processingState": "done", "memberCount": len(texts), **({"archive": True, "members": listing} if ext == "zip" else {})}
 
 def main():
     try:
-        raw = sys.stdin.buffer.read(15000001)
-        if len(raw) > 15000000:
-            raise FileError("Yêu cầu vượt 15 MB.")
+        raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
+        if len(raw) > MAX_REQUEST:
+            raise FileError("Yêu cầu vượt 45 MB.")
         request = json.loads(raw)
         name = request.get("fileName")
         safe_name(name)
         if len(sys.argv) > 1 and sys.argv[1] == "download":
-            data = download(request.get("url", ""))
+            data = download(request.get("url", ""), limit=size_limit(safe_name(name)))
             result = {"contentBase64": base64.b64encode(data).decode("ascii"), "fileName": name}
         else:
             try:
@@ -462,7 +506,8 @@ def main():
                 with tempfile.TemporaryDirectory(prefix='fine-zalo-') as directory:
                     units = document_units(name, data, Path(directory), time.monotonic() + TIMEOUT)
                     text = bounded_text('\n\n'.join(f'## {label}\n{reader()[0]}' for label, reader in units))
-                result = {'ok': True, 'fileName': name, 'mimeType': MIME[safe_name(name)], 'contentBase64': base64.b64encode(data).decode('ascii'), 'extractedText': text, 'processingState': 'done'}
+                original = {'contentBase64': base64.b64encode(data).decode('ascii')} if len(data) <= MAX_FILE else {'originalOmitted': True}
+                result = {'ok': True, 'fileName': name, 'mimeType': MIME[safe_name(name)], **original, 'sizeBytes': len(data), 'extractedText': text, 'processingState': 'done'}
             else:
                 result = process(name, data)
         print(json.dumps({"ok": True, **result}, ensure_ascii=False))

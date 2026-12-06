@@ -54,13 +54,13 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200 if ok else 503, {"ok": ok, "jobs": bool(d)})
 
     def do_POST(self):
-        self.connection.settimeout(15)
+        self.connection.settimeout(60)  # thân yêu cầu tới 45 MB (tài liệu 30 MiB)
         size = self.headers.get("Content-Length", "")
         key = self.headers.get('x-file-job', '')
         if self.path not in ('/process', '/jobs/upload', '/jobs/status', '/jobs/continue', '/jobs/retry_failed', '/jobs/restart', '/jobs/result', '/jobs/export') or not re.fullmatch(r"[a-f0-9]{64}", key):
             self.reply(400, {"ok": False, "error": "Yêu cầu bộ xử lý không hợp lệ."}); return
-        if not size.isdecimal() or not 0 < int(size) <= 15000000:
-            self.reply(413, {"ok": False, "error": "Yêu cầu file vượt 15 MB."}); return
+        if not size.isdecimal() or not 0 < int(size) <= 45000000:
+            self.reply(413, {"ok": False, "error": "Yêu cầu file vượt 45 MB."}); return
         if self.path.startswith('/jobs/'):
             if not os.environ.get('FINE_FILE_JOB_DIR'):
                 self.reply(503, {'ok': False, 'error': 'Chưa cấu hình volume tiến độ tệp cục bộ.'}); return
@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
             # Native formats enter /jobs/upload through receiveNativeAttachment instead.
             child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("processor.py"))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
             output, _ = child.communicate(raw, timeout=120)
-            if len(output) > 15000000: raise ValueError()
+            if len(output) > 45000000: raise ValueError()
             data = json.loads(output)
             self.reply(200, data)
         except subprocess.TimeoutExpired:
@@ -143,7 +143,7 @@ if __name__ == "__main__":
             while True:
                 try:
                     with jobs.connect() as db:
-                        pending = db.execute("SELECT id FROM jobs WHERE state IN ('pending','processing') ORDER BY created LIMIT 1").fetchone()
+                        pending = db.execute("SELECT id FROM jobs WHERE state IN ('pending','processing','paused') ORDER BY created LIMIT 1").fetchone()
                     if pending: start_job(pending['id'], 'continue')
                 except Exception: pass
                 threading.Event().wait(3)

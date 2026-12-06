@@ -15,6 +15,14 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.13.0: tài liệu 30 MB, PDF 400 trang, đọc link Google Drive công khai
+
+- Tài liệu chữ (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, tệp chữ) nhận tới 30 MiB; ảnh, âm thanh, ZIP và tệp trong ZIP giữ 10 MiB. Tệp trên 10 MiB chỉ gửi chữ đã đọc sang FINE (không kèm bản gốc, đánh dấu `originalOmitted: true`, có `sizeBytes`) để tin đẩy không vượt 15 MB.
+- PDF tới 400 trang. Chữ của cả tệp lấy bằng một lần pdftotext (350 trang khoảng 0,3 giây); chỉ trang ảnh scan mới OCR, tối đa 80 trang scan; vượt thì báo rõ số trang scan.
+- Tác vụ đọc dài hết lượt 120 giây thì gateway tự đọc tiếp (tối đa 3 lần) và bộ đọc tự chạy nốt tác vụ "paused" trong nền.
+- Endpoint mới `POST /api/connections/:id/fetch-link` nhận `{msgId, threadId, url, includeContent?}` cho link `https://drive.google.com/file/d/…`, `open?id=`, `uc?id=` và Google Docs/Sheets/Slides (xuất DOCX/XLSX/PPTX). Chỉ đi tới máy chủ Google cố định (drive/docs/drive.usercontent.google.com, *.googleusercontent.com), HTTPS, IP ghim, không cookie. Link riêng tư hoặc thư mục báo lỗi rõ. Trả cùng dạng `/files`, thêm `source: "google-drive"`.
+- Lỗi đường tải nêu tên máy chủ bị từ chối (từ v1.12.2).
+
 ## v1.12.2: báo rõ máy chủ tệp bị từ chối
 
 - Khi đường tải tệp Zalo bị từ chối, lỗi nay nêu lý do và tên máy chủ (không kèm đường dẫn hay tham số): "Máy chủ tệp lạ, chưa nằm trong danh sách Zalo cho phép (máy chủ: …)", "giao thức: http", hoặc "trỏ vào mạng nội bộ". Vì: một PDF lớn ngày 06/12 bị từ chối mà không biết Zalo dùng máy chủ nào.

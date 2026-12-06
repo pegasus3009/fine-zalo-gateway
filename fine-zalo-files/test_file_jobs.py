@@ -161,8 +161,9 @@ class DurableJobTests(unittest.TestCase):
 
     def test_exact_limits_and_private_manifest_projection(self):
         self.assertEqual(p.MAX_FILE, 10 * 1024 * 1024); self.assertEqual(p.MAX_FILES, 100)
-        self.assertEqual(p.MAX_PAGES, 80)
-        with self.assertRaises(p.FileError): self.jobs.create(KEY, 'a.txt', b'x' * (p.MAX_FILE + 1))
+        self.assertEqual(p.MAX_PAGES, 400); self.assertEqual(p.MAX_OCR_PAGES, 80); self.assertEqual(p.MAX_DOC, 30 * 1024 * 1024)
+        with self.assertRaises(p.FileError): self.jobs.create(KEY, 'a.txt', b'x' * (p.MAX_DOC + 1))
+        with self.assertRaises(p.FileError): self.jobs.create(KEY, 'a.png', b'x' * (p.MAX_FILE + 1))
         self.jobs.create(KEY, 'a.txt', b'PRIVATE_FIXTURE_MARKER'); self.jobs.run(KEY)
         status = json.dumps(self.jobs.status(KEY))
         self.assertNotIn('PRIVATE_FIXTURE_MARKER', status); self.assertNotIn('contentBase64', status)

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const processor = fileURLToPath(new URL('./processor.py', import.meta.url));
-const MAX_OUTPUT = 15_000_000;
+const MAX_OUTPUT = 45_000_000; // v1.13.0: tài liệu tới 30 MiB (base64 ~40 MB) đi qua bộ tải và bộ đọc
 const SAFE_ERROR = 'Chưa xử lý được file; không tự thử lại.';
 
 function run(binary, args, input, timeout) {
@@ -14,7 +14,7 @@ function run(binary, args, input, timeout) {
     const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'ignore'] });
     const chunks = []; let size = 0, failure = null;
     const timer = setTimeout(() => { failure = new Error('Xử lý file quá thời gian; không tự thử lại.'); child.kill('SIGKILL'); }, timeout);
-    child.stdout.on('data', chunk => { size += chunk.length; if (size > MAX_OUTPUT) { failure = new Error('Kết quả file vượt 15 MB.'); child.kill('SIGKILL'); } else chunks.push(chunk); });
+    child.stdout.on('data', chunk => { size += chunk.length; if (size > MAX_OUTPUT) { failure = new Error('Kết quả file vượt 45 MB.'); child.kill('SIGKILL'); } else chunks.push(chunk); });
     child.stdin.on('error', () => {});
     child.on('error', () => { clearTimeout(timer); reject(new Error('Bộ xử lý cục bộ chưa sẵn sàng.')); });
     child.on('close', () => {
@@ -63,11 +63,16 @@ export async function receiveZaloFile(event, file, { stateDir, onState = async (
     await writeFile(path, JSON.stringify({ state: value, at: new Date().toISOString() }), { mode: 0o600 });
     await onState({ key, state: value });
   };
+  let downloadedName = '';
   try {
     await onState({ key, state: 'received' });
     const downloaded = file.contentBase64
       ? { fileName: file.fileName, contentBase64: file.contentBase64 }
-      : await run('python3', [processor, 'download'], { fileName: file.fileName, url: file.downloadUrl || file.fileUrl || file.url || file.href }, 35000);
+      : file.driveUrl
+        // v1.13.0: link Google Drive/Docs công khai, tải qua danh sách máy chủ Google cố định.
+        ? await run('python3', [processor, 'drive'], { url: file.driveUrl }, 100000)
+        : await run('python3', [processor, 'download'], { fileName: file.fileName, url: file.downloadUrl || file.fileUrl || file.url || file.href }, 100000);
+    downloadedName = typeof downloaded.fileName === 'string' ? downloaded.fileName : '';
     await state('processing');
     const native = await receiveNativeAttachment(stateDir, event, key, downloaded);
     if (native) {
@@ -77,13 +82,13 @@ export async function receiveZaloFile(event, file, { stateDir, onState = async (
       return { duplicate: false, key, attachment };
     }
     const body = JSON.stringify(downloaded);
-    if (Buffer.byteLength(body) > MAX_OUTPUT) throw new Error('Yêu cầu xử lý file vượt 15 MB.');
+    if (Buffer.byteLength(body) > MAX_OUTPUT) throw new Error('Yêu cầu xử lý file vượt 45 MB.');
     const response = await fetch('http://zalo-file-processor:8091/process', { method: 'POST', headers: { 'content-type': 'application/json', 'x-file-job': key }, body, signal: AbortSignal.timeout(125000), redirect: 'error' });
     if (!response.ok) throw new Error(response.status === 429 ? 'Bộ xử lý file đang bận; tác vụ chưa được thực hiện.' : 'Bộ xử lý file cục bộ không phản hồi hợp lệ.');
     const reader = response.body?.getReader();
     if (!reader) throw new Error(SAFE_ERROR);
     let size = 0; const chunks = [];
-    try { for (;;) { const part = await reader.read(); if (part.done) break; size += part.value.length; if (size > MAX_OUTPUT) throw new Error('Kết quả file vượt 15 MB.'); chunks.push(part.value); } }
+    try { for (;;) { const part = await reader.read(); if (part.done) break; size += part.value.length; if (size > MAX_OUTPUT) throw new Error('Kết quả file vượt 45 MB.'); chunks.push(part.value); } }
     finally { await reader.cancel().catch(() => {}); }
     const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (result.ok !== true) throw new Error(result.error || SAFE_ERROR);
@@ -95,7 +100,7 @@ export async function receiveZaloFile(event, file, { stateDir, onState = async (
     return { duplicate: false, key, attachment };
   } catch (error) {
     await state('error');
-    const attachment = { fileName: file.fileName, processingState: 'error', processingError: error instanceof Error ? error.message : SAFE_ERROR };
+    const attachment = { fileName: downloadedName || file.fileName, processingState: 'error', processingError: error instanceof Error ? error.message : SAFE_ERROR };
     await writeFile(`${path}.result`, JSON.stringify({ at: Date.now(), attachment }), { mode: 0o600 });
     return { duplicate: false, key, attachment };
   }

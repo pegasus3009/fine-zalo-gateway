@@ -30,11 +30,11 @@ export async function nativeProcessor(key, action, body = {}) {
   if (!keyPattern.test(key) || ![...actions, 'upload'].includes(action)) throw fail('Thao tác tệp không hợp lệ.');
   const response = await fetch(`http://zalo-file-processor:8091/jobs/${action}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-file-job': key },
-    body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(action === 'export' ? 70000 : 15000),
+    body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(action === 'export' ? 70000 : action === 'upload' ? 60000 : 15000),
   });
   const reader = response.body?.getReader(); if (!reader) throw fail('Bộ đọc chưa phản hồi.', 502);
   const chunks = []; let length = 0;
-  try { for (;;) { const part = await reader.read(); if (part.done) break; length += part.value.length; if (length > 25000000) throw fail('Kết quả vượt giới hạn truyền.', 413); chunks.push(part.value); } }
+  try { for (;;) { const part = await reader.read(); if (part.done) break; length += part.value.length; if (length > 45000000) throw fail('Kết quả vượt giới hạn truyền.', 413); chunks.push(part.value); } }
   finally { await reader.cancel().catch(() => {}); }
   let data; try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail('Bộ đọc chưa phản hồi hợp lệ.', 502); }
   if (!response.ok || data.ok === false) throw fail(data.error || 'Bộ đọc chưa hoàn tất.', response.ok ? 409 : response.status);
@@ -52,9 +52,12 @@ export async function receiveNativeAttachment(stateDir, event, key, downloaded, 
     return null;
   }
   const until = Date.now() + 120000;
+  let resumed = 0;
   while (Date.now() < until) {
     const response = await processor(key, 'status');
     if (response.job?.state === 'done') return processor(key, 'result');
+    // v1.13.0: hết lượt 120 giây giữa chừng (PDF dài, nhiều trang scan) thì đọc tiếp ngay, không bắt chủ bấm Tiếp tục.
+    if (response.job?.state === 'paused' && resumed < 3) { resumed += 1; await processor(key, 'continue').catch(() => {}); await new Promise(resolve => setTimeout(resolve, 1500)); continue; }
     if (['partial', 'paused', 'failed', 'blocked'].includes(response.job?.state)) throw fail(response.job.error || 'Còn phần chưa đọc; mở Tiến độ tệp để tiếp tục.');
     await new Promise(resolve => setTimeout(resolve, 1500));
   }
