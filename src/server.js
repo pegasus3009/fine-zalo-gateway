@@ -646,9 +646,12 @@ api.post("/connections/:id/fetch-link", wrap(async (req, res) => {
     if (url.length > 2048 || !/^https:\/\/(?:drive|docs)\.google\.com\//i.test(url)) throw httpError(400, "Chỉ nhận link https://drive.google.com/… hoặc https://docs.google.com/…");
     const linkKey = crypto.createHash("sha256").update(url).digest("hex").slice(0, 24);
     const r = await receiveZaloFile({ owner: c.owner || "owner", connectionId: c.id, msgId, threadId }, { fileName: "google-drive-link", driveUrl: url, key: `drive:${msgId}:${linkKey}` }, { stateDir: path.join(DATA, "file-journal") });
-    const att = r.attachment || { fileName: "google-drive-link", processingState: "error", processingError: "Link này đã được đọc trước đó." };
+    const att = r.attachment || { processingState: "error", processingError: "Link này đã được đọc trước đó." };
     if (b.includeContent === false) delete att.contentBase64;
-    res.json({ duplicate: r.duplicate, attachment: { ...att, source: "google-drive" } });
+    // v1.13.1: lỗi tải link chưa có tên/loại tệp thật; luôn gửi tên và mimeType để FINE hiện nguyên văn lỗi thay vì bỏ qua.
+    const fileName = att.fileName && att.fileName !== "google-drive-link" ? att.fileName : "Tệp Google Drive";
+    if (att.processingState === "error") console.warn(`[fetch-link ${c.id}] ${String(att.processingError || "lỗi không rõ").slice(0, 300)}`);
+    res.json({ duplicate: r.duplicate, attachment: { mimeType: "application/octet-stream", ...att, fileName, source: "google-drive" } });
 }));
 // Gửi ảnh do FINE tạo vào Zalo: nhận contentBase64 (ưu tiên) hoặc url https, ghi vào outbox
 // riêng của tài khoản rồi gọi zalo_send_file (vẫn chịu lọc quyền của kết nối), xoá tệp sau khi gửi.

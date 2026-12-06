@@ -15,6 +15,10 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.13.1: lỗi link Google Drive hiện đúng lý do
+
+- `/fetch-link` luôn trả `fileName` ("Tệp Google Drive" khi chưa tải được) và `mimeType` kể cả khi lỗi, để FINE hiện nguyên văn lý do (link riêng tư, vượt 30 MiB…) thay vì câu chung "Gateway chưa trả thông tin tệp". Lỗi được ghi một dòng vào log gateway (không kèm link).
+
 ## v1.13.0: tài liệu 30 MB, PDF 400 trang, đọc link Google Drive công khai
 
 - Tài liệu chữ (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, tệp chữ) nhận tới 30 MiB; ảnh, âm thanh, ZIP và tệp trong ZIP giữ 10 MiB. Tệp trên 10 MiB chỉ gửi chữ đã đọc sang FINE (không kèm bản gốc, đánh dấu `originalOmitted: true`, có `sizeBytes`) để tin đẩy không vượt 15 MB.
