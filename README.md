@@ -15,6 +15,11 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.15.0: trả lời trích dẫn một ảnh thì tải lại ảnh đó
+
+- Tin trả lời có trích dẫn một ẢNH (kể cả ảnh do chính Bot gửi) được gateway tải lại ảnh từ link trích dẫn và gửi sang FINE như ảnh của tin trả lời: tên `anh-trich-dan.jpg`, kèm `quoted: true`, `quotedMsgId` và `quotedCaption` (chú thích ảnh nếu có). Vì: hỏi "cô bán phở là ai?" khi trích dẫn ảnh thì AI phải nhìn được ảnh, không trả lời "chưa lấy lại được tệp".
+- Link trích dẫn chỉ tải từ máy chủ Zalo đã cho phép; link trang web thường (share.link) không bị coi là ảnh.
+
 ## v1.14.0: trả lời trích dẫn một tệp thì đọc lại tệp đó
 
 - Tin trả lời có trích dẫn (quote) một TỆP, dù chữ chỉ là "." hay bất kỳ gì, được gateway đọc lại tệp từ link của trích dẫn (`quote.attach` của Zalo) rồi gửi sang FINE như tệp của chính tin trả lời, kèm `quoted: true` và `quotedMsgId`. Vì: tệp từng lỗi (giới hạn cũ, bộ đọc bận) cần đọc lại mà không bắt gửi lại.

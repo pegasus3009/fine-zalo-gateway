@@ -33,11 +33,14 @@ describe('v1.14.0 quoted files', () => {
     expect(extractQuoteAttachment({ attach: 'not json' })).toBeNull();
     expect(extractQuoteAttachment({ attach: JSON.stringify({ href: 'http://insecure' }) })).toBeNull();
   });
-  it('a "." reply quoting a file re-reads that file; images are not re-downloaded', () => {
+  it('a "." reply quoting a file re-reads that file; a quoted photo is re-downloaded as an image', () => {
     const msg = { id: '9', threadId: 't', text: '.', replyTo: { msgId: '8568659192038', attachment: extractQuoteAttachment(quote) } };
     expect(quotedGatewayFile(msg)).toMatchObject({ fileName: 'Luật Đất đai -compressed.pdf', quoted: true, quotedMsgId: '8568659192038' });
     const photo = { replyTo: { msgId: '1', attachment: { url: 'https://f.zdn.vn/a.jpg', description: 'a.jpg' } } };
-    expect(quotedGatewayFile(photo)).toBeNull();
+    expect(quotedGatewayFile(photo)).toMatchObject({ fileName: 'anh-trich-dan.jpg', url: 'https://f.zdn.vn/a.jpg', quoted: true, quotedMsgId: '1' });
+    const own = { replyTo: { msgId: '2', attachment: { type: 'chat.photo', url: 'https://f65-zpg-r.zdn.vn/1/203f.jpg', description: 'Ảnh FINE vừa tạo · đã lưu trong Thư viện ảnh.' } } };
+    expect(quotedGatewayFile(own)).toMatchObject({ fileName: 'anh-trich-dan.jpg', quotedMsgId: '2', imageCaption: 'Ảnh FINE vừa tạo · đã lưu trong Thư viện ảnh.' });
+    expect(quotedGatewayFile({ replyTo: { msgId: '3', attachment: { type: 'share.link', url: 'https://example.com/page', description: 'Trang web' } } })).toBeNull();
   });
   it('publishes the quoted file on the reply without the signed link, and never drops the reply', async () => {
     const msg = { id: '9', threadId: 't', threadType: 'dm', text: '.', replyTo: { msgId: '8568659192038', attachment: extractQuoteAttachment(quote) } };

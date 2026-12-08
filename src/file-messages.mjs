@@ -98,16 +98,23 @@ const IMAGE_NAME = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i;
 
 /**
  * v1.14.0: a reply that quotes an earlier FILE (any text, even ".") re-reads that file from the quote's link, so a
- * file that failed before (old limits, busy reader) is read again. Images are not re-downloaded on quote.
+ * file that failed before (old limits, busy reader) is read again. v1.15.0: quoted photos are re-downloaded too.
  * Returns null when the quote has no file link; an expired link comes back as a normal file error.
  */
 export function quotedGatewayFile(message) {
   const q = message?.replyTo;
   const att = q && typeof q === 'object' ? q.attachment : null;
   if (!att || typeof att !== 'object' || !att.url || message.attachment) return null;
+  const quotedMsgId = q.msgId ? String(q.msgId) : null;
+  // v1.15.0: a quoted photo (incl. one the bot itself sent) is re-downloaded so FINE can look at it again.
+  const photoType = /photo|image|^32$/i.test(String(att.type ?? ''));
+  if (photoType || IMAGE_NAME.test(urlName(att.url))) {
+    const ext = (urlName(att.url).match(/\.(png|jpe?g|webp|gif)$/i)?.[1] || 'jpg').toLowerCase();
+    return { fileName: `anh-trich-dan.${ext === 'jpeg' ? 'jpg' : ext}`, url: att.url, quoted: true, quotedMsgId, imageCaption: att.description ?? null };
+  }
   const file = gatewayFile({ attachment: { url: att.url, description: att.description, type: 'share.file' } });
   if (!file || IMAGE_NAME.test(file.fileName) || !TYPES.test(file.fileName)) return null;
-  return { ...file, quoted: true, quotedMsgId: q.msgId ? String(q.msgId) : null };
+  return { ...file, quoted: true, quotedMsgId };
 }
 
 export async function prepareGatewayMessage(connection, message, dataDir, onState, receiver = receiveZaloFile) {
@@ -116,11 +123,11 @@ export async function prepareGatewayMessage(connection, message, dataDir, onStat
   if (base.replyTo?.attachment) base.replyTo = { ...base.replyTo, attachment: { type: base.replyTo.attachment.type ?? null, description: base.replyTo.attachment.description ?? null } };
   const quoted = gatewayFile(message) ? null : quotedGatewayFile(message);
   if (quoted) {
-    const { quoted: _q, quotedMsgId, ...file } = quoted;
+    const { quoted: _q, quotedMsgId, imageCaption, ...file } = quoted;
     const result = await receiver({ owner: connection.owner, connectionId: connection.id, msgId: base.msgId, threadId: String(message.threadId || '') }, { ...file, key: `quote:${quotedMsgId || file.fileName}` }, { stateDir: path.join(dataDir, 'file-journal'), onState });
     // An already-delivered quote is published without the file, never dropped: the reply text still matters.
     if (!result.attachment) return { message: base, keys: [] };
-    base.attachments = [{ mimeType: 'application/octet-stream', ...result.attachment, quoted: true, quotedMsgId }];
+    base.attachments = [{ mimeType: 'application/octet-stream', ...result.attachment, quoted: true, quotedMsgId, ...(imageCaption ? { quotedCaption: imageCaption } : {}) }];
     if (Buffer.byteLength(JSON.stringify(base)) > 14900000) base.attachments = [{ fileName: file.fileName, mimeType: 'application/octet-stream', processingState: 'error', processingError: 'File và văn bản vượt giới hạn webhook 15 MB; hãy chia nhỏ file.', quoted: true, quotedMsgId }];
     return { message: base, keys: result.key ? [result.key] : [] };
   }
