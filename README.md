@@ -15,6 +15,11 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.15.1: nhận thêm máy chủ tệp của Zalo
+
+- Bộ đọc tệp nhận thêm các máy chủ tệp đánh số khác của Zalo trên đúng ba tên miền `dlfl.vn`, `flchat.vn`, `dlmd.me` (ví dụ `do37.dlfl.vn`, `fg40.dlfl.vn`, `video-stal-44.dlmd.me`), không chỉ `file-stal-N`. Vì: từ 06/12 đến 12/12 có 8 tệp bị từ chối với lỗi "Máy chủ tệp lạ" ở các máy chủ này.
+- Không mở cả tên miền: tên miền gốc và tên phụ dạng chữ (www, api…) vẫn bị chặn; vẫn chỉ HTTPS, kiểm tra IP công khai, ghim IP, kiểm tra lại từng bước chuyển hướng và giữ giới hạn dung lượng, thời gian.
+
 ## v1.15.0: trả lời trích dẫn một ảnh thì tải lại ảnh đó
 
 - Tin trả lời có trích dẫn một ẢNH (kể cả ảnh do chính Bot gửi) được gateway tải lại ảnh từ link trích dẫn và gửi sang FINE như ảnh của tin trả lời: tên `anh-trich-dan.jpg`, kèm `quoted: true`, `quotedMsgId` và `quotedCaption` (chú thích ảnh nếu có). Vì: hỏi "cô bán phở là ai?" khi trích dẫn ảnh thì AI phải nhìn được ảnh, không trả lời "chưa lấy lại được tệp".

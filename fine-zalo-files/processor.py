@@ -65,8 +65,11 @@ UNSUPPORTED_TEXT = {"audio": "Tệp âm thanh: bộ đọc tệp không trích �
 ACCEPTED_BACKOFF = (0.8, 1.5, 2.5, 4.0)
 CDNS = ("zadn.vn", "zdn.vn", "zalo.me", "zaloapp.com")
 # Verified Zalo file chain: file-stal-N.dlfl.vn -> file-stal-N.flchat.vn -> file-stal-N-aka-XX.dlmd.me.
-# Only these exact file-host shapes are allowed; other subdomains of the same domains stay blocked.
-FILE_CDN_HOST = re.compile(r"file-stal-[0-9]{1,3}(?:-aka-[a-z]{2,8})?\.(?:dlfl\.vn|flchat\.vn|dlmd\.me)")
+# Zalo also serves files from other numbered nodes of the same domains (seen in FINE logs 06-12/12/2026:
+# fg40/fg41.dlfl.vn, do37.dlfl.vn, video-stal-29/44.dlmd.me). Allow one numbered label on these three
+# domains only: short letters, optional "-letters", then 1-3 digits, optional "-aka-xx". Bare domains and
+# named subdomains (www, api, other...) stay blocked; HTTPS, public pinned IP and per-redirect checks still apply.
+FILE_CDN_HOST = re.compile(r"[a-z]{1,5}(?:-[a-z]{1,5})?-?[0-9]{1,3}(?:-aka-[a-z]{2,8})?\.(?:dlfl\.vn|flchat\.vn|dlmd\.me)")
 MAX_REDIRECTS = 3
 
 class FileError(Exception):

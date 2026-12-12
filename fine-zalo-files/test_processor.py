@@ -24,6 +24,23 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(p.validate_url(url, resolve_public), ("file-stal-1.dlfl.vn", "/attachment/report.pdf", "8.8.8.8"))
         self.assertEqual(p.download(url, resolve_public, self.connection(body=b"pdf", length=3)), b"pdf")
 
+    def test_other_numbered_zalo_file_nodes_are_allowed(self):
+        # Hosts rejected in FINE logs 06-12/12/2026 that belong to the same Zalo file domains.
+        for host in ["fg40.dlfl.vn", "fg41.dlfl.vn", "do37.dlfl.vn", "video-stal-29.dlmd.me", "video-stal-44.dlmd.me", "file-stal-1-aka-jpt.dlmd.me", "do37.flchat.vn"]:
+            with self.subTest(host=host):
+                self.assertEqual(p.validate_url(f"https://{host}/a.pdf", resolve_public)[0], host)
+        for host in ["www.dlfl.vn", "api.dlfl.vn", "1.dlfl.vn", "a.do37.dlfl.vn", "do37.dlfl.vn.evil.test", "do37-dlfl.vn", "evilfile-stal-1.dlfl.vn", "do1234.dlfl.vn", "do37.dlfl.com"]:
+            with self.subTest(host=host), self.assertRaises(p.FileError):
+                p.validate_url(f"https://{host}/a.pdf", resolve_public)
+        with self.assertRaises(p.FileError):
+            p.validate_url("http://do37.dlfl.vn/a.pdf", resolve_public)
+        with self.assertRaises(p.FileError):
+            p.validate_url("https://do37.dlfl.vn/a.pdf", lambda *a, **kw: [(2, 1, 6, "", ("10.0.0.5", 443))])
+        conn, seen = self.chain([(301, "https://do37.flchat.vn/a", b""), (302, "https://evil.test/a", b"")])
+        with self.assertRaises(p.FileError):
+            p.download("https://do37.dlfl.vn/a", resolve_public, conn)
+        self.assertEqual(seen, ["do37.dlfl.vn", "do37.flchat.vn"])
+
     def test_new_file_cdn_keeps_network_and_host_boundaries(self):
         for host in ["dlfl.vn", "other.dlfl.vn", "file-stal-1.dlfl.vn.evil.test", "evilfile-stal-1.dlfl.vn", "flchat.vn", "api.flchat.vn", "file-stal-1.dlmd.me.evil.test", "x.dlmd.me"]:
             with self.subTest(host=host), self.assertRaises(p.FileError):
