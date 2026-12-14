@@ -15,6 +15,7 @@ const NONCE_RE = /^[0-9a-f]{32}$/;
 const MAX_BODY = 8 * 1024 * 1024;
 const LINK_SECONDS = 600;
 const FINAL = new Set(["done", "failed", "duplicate"]);
+const STALE_MS = 120_000;
 const ACTIVE_MSG = "Đang xử lý tệp này.";
 const WORKER_DOWN = "Bộ lưu bản gốc chưa sẵn sàng; thử lại sau.";
 
@@ -60,6 +61,7 @@ export function createIngest(opts) {
   const nonceDir = path.join(data, "link-nonces");
   const downloading = new Set();
   const byIdentity = new Map(); // fineOwner+nguồn tệp -> jobKey (chống chạy hai lần cùng tệp)
+  const kicked = new Map(); // jobKey -> lần gọi lại /ingest/start cho tác vụ running bị đứng
   const bySha = new Map(); // fineOwner+sha256 -> jobKey
 
   const jobPath = (key, ...rest) => path.join(jobsDir, key, ...rest);
@@ -205,11 +207,11 @@ export function createIngest(opts) {
     const meta = readJson(jobPath(key, "gateway.json"), null);
     if (!meta) return;
     const state = stateOf(key);
-    if (state.state !== "done" && state.state !== "failed") return;
+    if (state.state !== "done" && state.state !== "failed" && state.state !== "duplicate") return;
     const manifest = readJson(jobPath(key, "manifest.json"), []);
     const save = () => writeJson(pointerFile, pointer);
     if (!pointer.manifest) {
-      await postFine({ kind: "manifest", jobKey: key, fineOwner: meta.fineOwner, connectionId: meta.connectionId, msgId: meta.msgId, threadId: meta.threadId, fileName: meta.fileName, plan: meta.plan, state: state.state, error: state.error ?? null, source: state.source ?? null, manifest });
+      await postFine({ kind: "manifest", jobKey: key, fineOwner: meta.fineOwner, connectionId: meta.connectionId, msgId: meta.msgId, threadId: meta.threadId, fileName: meta.fileName, plan: meta.plan, state: state.state, error: state.error ?? null, source: state.source ?? null, ...(state.duplicateOf ? { duplicateOf: state.duplicateOf } : {}), manifest });
       pointer.manifest = true; save();
     }
     let index = 0;
@@ -241,7 +243,11 @@ export function createIngest(opts) {
           if (!fs.existsSync(jobPath(key, "gateway.json"))) continue;
           const state = stateOf(key);
           if (state.state === "queued" && fs.existsSync(jobPath(key, "request.json"))) await startWorker(key);
-          else if ((state.state === "done" || state.state === "failed") && fineUrl && webhookSecret.length >= 32) await deliver(key);
+          else if (state.state === "running" && now() - fs.statSync(jobPath(key, "state.json")).mtimeMs > STALE_MS && now() - (kicked.get(key) || 0) > STALE_MS) {
+            // Worker khởi động lại giữa chừng thì state.json đứng yên: gọi lại /ingest/start (worker chỉ chạy một tác vụ mỗi lần, đang chạy thật thì trả started:false).
+            kicked.set(key, now());
+            await startWorker(key);
+          } else if (FINAL.has(state.state) && fineUrl && webhookSecret.length >= 32) await deliver(key);
         } catch (error) {
           if (!pump.lastLog || Date.now() - pump.lastLog > 60_000) { pump.lastLog = Date.now(); console.error(`[ingest ${key.slice(0, 8)}] ${String(error.message).slice(0, 200)}`); }
         }
@@ -338,10 +344,14 @@ export function createIngest(opts) {
       const body = verifyToken(req.params.token);
       if (!body || body.exp < Math.floor(now() / 1000)) throw httpError(403, "Liên kết không hợp lệ hoặc đã hết hạn.");
       const full = await lookupPath(body.o, body.s);
-      try { fs.unlinkSync(path.join(nonceDir, `${body.exp}.${body.nonce}`)); } catch { throw httpError(403, "Liên kết đã dùng hoặc không hợp lệ."); }
+      const head = req.method === "HEAD"; // HEAD và bộ xem trước link không được tiêu hao link dùng một lần
+      if (head) {
+        if (!fs.existsSync(path.join(nonceDir, `${body.exp}.${body.nonce}`))) throw httpError(403, "Liên kết đã dùng hoặc không hợp lệ.");
+      } else try { fs.unlinkSync(path.join(nonceDir, `${body.exp}.${body.nonce}`)); } catch { throw httpError(403, "Liên kết đã dùng hoặc không hợp lệ."); }
       let stat;
       try { stat = fs.statSync(full); if (!stat.isFile()) throw new Error(); } catch { throw httpError(404, "Không có bản gốc."); }
       res.set({ "Content-Type": "application/octet-stream", "Content-Length": String(stat.size), "Content-Disposition": contentDisposition(body.n), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+      if (head) return res.end();
       const stream = fs.createReadStream(full);
       stream.on("error", () => res.destroy());
       stream.pipe(res);

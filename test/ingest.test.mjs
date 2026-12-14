@@ -397,3 +397,59 @@ test("signBody ký đúng chuẩn webhook", () => {
   const mac = createHmac("sha256", "k").update("1.{}").digest("hex");
   assert.equal(signBody("{}", "1", "k"), `sha256=${mac}`);
 });
+
+test("duplicate được giao như failed: manifest (state duplicate, duplicateOf, lỗi tiếng Việt) rồi done", async () => {
+  const c = await setup();
+  try {
+    const key = "6".repeat(64), other = "7".repeat(64);
+    const dir = path.join(c.root, "jobs", key);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ state: "duplicate", error: "Đang xử lý tệp này.", duplicateOf: other }));
+    fs.writeFileSync(path.join(dir, "gateway.json"), JSON.stringify({ fineOwner: OWNER, connectionId: "z1", msgId: "m2", threadId: "t1", fileName: "a.zip", plan: { folder: null, classify: null } }));
+    await c.ingest.pump();
+    assert.deepEqual(c.fine.bodies.map((b) => b.json.kind), ["manifest", "done"]);
+    const m = c.fine.bodies[0].json;
+    assert.equal(m.state, "duplicate");
+    assert.equal(m.duplicateOf, other);
+    assert.equal(m.error, "Đang xử lý tệp này.");
+    assert.deepEqual(m.manifest, []);
+  } finally { c.close(); }
+});
+
+test("HEAD không tiêu hao link: HEAD rồi GET vẫn 200, GET lần hai 403", async () => {
+  const c = await setup();
+  try {
+    storeOriginal(c, OWNER, SHA, "ABC");
+    const { url } = await linkOf(c);
+    const local = c.base + new URL(url).pathname;
+    const h = await fetch(local, { method: "HEAD" });
+    assert.equal(h.status, 200);
+    assert.equal(await h.text(), "");
+    assert.equal((await fetch(local)).status, 200);
+    assert.equal((await fetch(local)).status, 403);
+    assert.equal((await fetch(local, { method: "HEAD" })).status, 403);
+  } finally { c.close(); }
+});
+
+test("tác vụ running đứng yên quá 120 giây: gọi lại /ingest/start, tối đa một lần mỗi 120 giây", async () => {
+  let t = Date.now();
+  const c = await setup({ now: () => t });
+  try {
+    const key = "8".repeat(64);
+    const dir = path.join(c.root, "jobs", key);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "gateway.json"), JSON.stringify({ fineOwner: OWNER, connectionId: "z1", msgId: "m3", threadId: "t1", fileName: "a.zip", plan: { folder: null, classify: null } }));
+    fs.writeFileSync(path.join(dir, "request.json"), JSON.stringify({ fineOwner: OWNER, fileName: "a.zip" }));
+    fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ state: "running" }));
+    await c.ingest.pump();
+    assert.equal(c.worker.starts.length, 0, "mới đổi state: chưa gọi lại");
+    t += 121_000;
+    await c.ingest.pump();
+    assert.equal(c.worker.starts.length, 1);
+    await c.ingest.pump();
+    assert.equal(c.worker.starts.length, 1, "chưa tới 120 giây kể từ lần gọi lại");
+    t += 121_000;
+    await c.ingest.pump();
+    assert.equal(c.worker.starts.length, 2);
+  } finally { c.close(); }
+});
