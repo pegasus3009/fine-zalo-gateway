@@ -219,6 +219,13 @@ Bot Fineai phải làm được việc tương tự:
 - **Tách tải nặng:** thêm container `zalo-ingest-worker` riêng (cùng ảnh `fine-zalo-files`, 1 CPU, 1 GB, mạng nội bộ, đọc/ghi `/originals`) cho tác vụ lưu. `zalo-file-processor` hiện có tiếp tục phục vụ việc đọc tệp trong chat. Mỗi worker xử lý một tác vụ tại một thời điểm, các tác vụ khác xếp hàng.
 - **Đĩa:** trước khi triển khai, đọc dung lượng đĩa VPS và đặt `ORIGINALS_QUOTA_PER_OWNER` / `ORIGINALS_MIN_FREE` theo số thật. Mặc định 5 GB / 5 GB.
 
+- **Ai được ra lệnh lưu** (chủ dự án chọn, 14/12): chỉ chủ nick đã xác minh (`owner_zalo_ids`, hoặc khách thuê với nick của chính họ). Người khác trong nhóm @bot kèm "lưu" thì bot vẫn đọc và phân tích như hiện nay, không lưu, và nói ngắn: "Chỉ chủ nick mới lưu vào kho được."
+- **Token** (chủ dự án chọn, 14/12):
+  - bước hiểu yêu cầu là cuộc gọi hệ thống, không trừ Token;
+  - bước phân loại trừ Token như đọc tệp hiện nay;
+  - gói từ 20 tệp cần phân loại thì bot hỏi xác nhận trước (theo kiểu `zaloLargeFileConfirmation`), nêu số tệp và Token ước tính;
+  - chỉ lưu, không phân loại, thì không phải hỏi.
+
 ## 11. Để người làm tự quyết
 
 - Dùng `fine_items` hay bảng mới `fine_originals` cho bản ghi ZIP gốc: chọn cách ít đụng dữ liệu cũ nhất. Đụng hàm hoặc trigger của `fine_items` thì phải dry-run theo `AGENTS.md`.
