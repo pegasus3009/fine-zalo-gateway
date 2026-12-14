@@ -261,7 +261,10 @@ def _download_once(value, resolver, connection_factory, deadline, limit=MAX_FILE
             if total > limit:
                 raise FileError(f"File vượt {label}.")
             if sink:
-                sink(chunk)
+                try:
+                    sink(chunk)
+                except OSError:
+                    raise FileError("Đĩa đầy hoặc không ghi được tệp tải về.") from None
             else:
                 chunks.append(chunk)
         if not total and response.status == 200:

@@ -1,9 +1,11 @@
 import base64
 import hashlib
+import os
 import tempfile
 import tracemalloc
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import google_drive as g
 import processor as p
@@ -191,6 +193,28 @@ class DownloadToTests(unittest.TestCase):
             with self.assertRaises(p.FileError) as ctx:
                 p.download_to(self.URL, dest, resolver=PUBLIC, connection_factory=factory([response], []))
             self.assertIn("vượt 100 MB", str(ctx.exception))
+            self.assertFalse(dest.exists() or dest.with_suffix(".part").exists())
+
+    def test_download_to_reports_disk_write_error_as_disk_full(self):
+        response = StreamResponse(1000, {"Content-Length": "1000"})
+        real_fdopen = os.fdopen
+
+        class FullDisk:
+            def __init__(self, handle):
+                self.handle = handle
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                self.handle.close()
+            def write(self, chunk):
+                raise OSError(28, "No space left on device")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.bin"
+            with patch("processor.os.fdopen", lambda fd, mode: FullDisk(real_fdopen(fd, mode))):
+                with self.assertRaises(p.FileError) as ctx:
+                    p.download_to(self.URL, dest, resolver=PUBLIC, connection_factory=factory([response], []))
+            self.assertEqual(str(ctx.exception), "Đĩa đầy hoặc không ghi được tệp tải về.")
             self.assertFalse(dest.exists() or dest.with_suffix(".part").exists())
 
     def test_download_to_keeps_host_checks(self):
