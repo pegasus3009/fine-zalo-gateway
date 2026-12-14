@@ -181,6 +181,18 @@ class Originals:
         p = self._blob_path(okey, sha256)
         return p if p.exists() else None
 
+    def refs(self, fine_owner, sha256):
+        """Số tham chiếu hiện tại của bản gốc, hoặc None khi chưa có."""
+        if not self._valid(sha256):
+            return None
+        con = self._connect()
+        try:
+            row = con.execute("SELECT refs FROM blobs WHERE owner_key=? AND sha256=?",
+                              (self.owner_key(fine_owner), sha256)).fetchone()
+        finally:
+            con.close()
+        return row[0] if row else None
+
     def usage(self, fine_owner):
         okey = self.owner_key(fine_owner)
         con = self._connect()

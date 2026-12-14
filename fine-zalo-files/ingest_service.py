@@ -33,13 +33,12 @@ def load_config(env=os.environ):
     return root, store
 
 
-def mark_failed(job, message):
+def mark_failed(root, store, key, message):
+    """Đặt tác vụ failed và trả lại các tham chiếu bản gốc đã thêm; không đụng tác vụ đã done/failed."""
     try:
-        from ingest import read_json, write_json
-        state = read_json(job / "state.json", {})
-        if state.get("state") not in ("done", "failed"):
-            state.update(state="failed", error=message)
-            write_json(job / "state.json", state)
+        from ingest import abort_job, read_json
+        if read_json(root / "jobs" / key / "state.json", {}).get("state") not in ("done", "failed"):
+            abort_job(root, key, store, message)
     except Exception:
         pass
 
@@ -59,9 +58,17 @@ def start_job(root, store, key):
             child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("ingest.py")), key],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                                      start_new_session=True)
-            child.wait(timeout=JOB_SECONDS)
+            code = child.wait(timeout=JOB_SECONDS)
+            if code != 0:
+                mark_failed(root, store, key, "Xử lý tệp gặp lỗi; không lưu tệp nào trong gói.")
         except subprocess.TimeoutExpired:
-            mark_failed(root / "jobs" / key, "Xử lý tệp quá thời gian cho phép.")
+            if child:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait()
+            mark_failed(root, store, key, "Xử lý tệp quá thời gian cho phép.")
         except Exception:
             pass
         finally:
@@ -71,6 +78,7 @@ def start_job(root, store, key):
                 except ProcessLookupError:
                     pass
                 child.wait()
+            mark_failed(root, store, key, "Xử lý tệp bị gián đoạn; không lưu tệp nào trong gói.")
             try:
                 store.sweep()
             except Exception:

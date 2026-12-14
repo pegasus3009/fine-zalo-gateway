@@ -679,7 +679,11 @@ def extract_path(name, path, work, deadline):
         if os.environ.get("FINE_FILE_SANDBOX") != "1":
             raise FileError("OCR/PDF/DOC phải chạy trong vùng xử lý cục bộ không có mạng.")
         return pdf_text(path, work, deadline)
-    return extract(name, path.read_bytes(), work, deadline, MAX_INGEST)
+    if ext in TEXT_TYPES and size > 4 * MAX_TEXT:
+        raise FileError("Tệp chữ vượt 4 MB nên chưa đọc được.")
+    if size > MAX_DOC:
+        raise FileError(f"Tệp vượt {MAX_DOC // (1024 * 1024)} MiB nên chưa đọc được chữ.")
+    return extract(name, path.read_bytes(), work, deadline, MAX_DOC)
 
 def ocr(path, work, deadline):
     return command(["tesseract", str(path), "stdout", "-l", "vie+eng", "--psm", "3"], work, deadline)

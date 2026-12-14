@@ -97,6 +97,26 @@ def read_text(name, path, work):
     return ("ok", text, None) if text.strip() else ("empty", "", None)
 
 
+def abort_job(root, job_key, originals, message):
+    """Hủy tác vụ: trả lại mọi tham chiếu mà tác vụ này đã thêm (mỗi lần put thành công một mục) rồi đặt failed."""
+    job = Path(root) / "jobs" / job_key
+    state = read_json(job / "state.json", {})
+    request = read_json(job / "request.json", {})
+    owner = request.get("fineOwner")
+    refs = list(state.get("putRefs", []))
+    pending = state.get("pending")
+    if owner and pending and not pending.get("put"):
+        now = originals.refs(owner, pending["sha"])
+        if now is not None and now > pending["before"]:
+            refs.append(pending["sha"])
+    if owner and refs:
+        originals.drop_new(owner, refs)
+    shutil.rmtree(job / "work", ignore_errors=True)
+    (job / request.get("source", "source.bin")).unlink(missing_ok=True)
+    state.update(state="failed", error=message, putRefs=[], pending=None)
+    write_json(job / "state.json", state)
+
+
 def run_job(root, job_key, originals):
     root = Path(root)
     job = root / "jobs" / job_key
@@ -108,7 +128,7 @@ def run_job(root, job_key, originals):
         return
     owner = request["fineOwner"]
     manifest = read_json(job / "manifest.json", [])
-    new_blobs = list(state.get("newBlobs", []))
+    put_refs = list(state.get("putRefs", []))
     source_path = job / request.get("source", "source.bin")
     work = job / "work"
     shutil.rmtree(work, ignore_errors=True)
@@ -117,48 +137,73 @@ def run_job(root, job_key, originals):
 
     def save_state(**changes):
         state.update(changes)
-        state.update(done=len(manifest), newBlobs=new_blobs)
+        state.update(done=len(manifest), putRefs=put_refs)
         write_json(job / "state.json", state)
 
-    def fail(message):
-        originals.drop_new(owner, new_blobs)
-        shutil.rmtree(work, ignore_errors=True)
-        source_path.unlink(missing_ok=True)
-        new_blobs.clear()
-        save_state(state="failed", error=message)
+    def do_put(key, sha256, src, name, mime):
+        """put có ghi nhận trước/sau để chạy lại không cộng tham chiếu hai lần."""
+        pending = state.get("pending")
+        if pending and pending.get("key") == key and pending.get("sha") == sha256:
+            if pending.get("put"):
+                result = pending["result"]
+                if not result["stored"]:
+                    Path(src).unlink(missing_ok=True)
+                return result
+            now = originals.refs(owner, sha256)
+            if now is not None and now > pending["before"]:
+                put_refs.append(sha256)
+                result = {"stored": True, "new_blob": False, "reason": None}
+                save_state(pending={**pending, "put": True, "result": result})
+                return result
+        before = originals.refs(owner, sha256)
+        save_state(pending={"key": key, "sha": sha256, "before": -1 if before is None else before, "put": False})
+        result = originals.put(owner, src, sha256, name, mime)
+        if result["stored"]:
+            put_refs.append(sha256)
+        else:
+            Path(src).unlink(missing_ok=True)
+        save_state(pending={"key": key, "sha": sha256, "before": -1 if before is None else before,
+                            "put": True, "result": result})
+        return result
+
+    def finish_row(row):
+        manifest.append(row)
+        write_json(job / "manifest.json", manifest)
+        save_state(pending=None)
 
     def row_for(index, name, path, member_error, size, sha256):
-        """Xử lý một tệp: đọc chữ trước, rồi cất bản gốc. Ném Classified nếu có dấu MẬT."""
+        """Đọc chữ trước, rồi cất bản gốc. Ném Classified nếu có dấu MẬT."""
         fid = file_id(sha256, index)
+        base = PurePosixPath(name).name
         if member_error:
-            return {"fileId": fid, "path": name, "name": PurePosixPath(name).name, "size": 0, "sha256": "",
+            return {"fileId": fid, "path": name, "name": base, "size": 0, "sha256": "",
                     "mime": "", "stored": False, "storeNote": None, "textState": "error",
                     "error": member_error, "parts": 0}
-        base = PurePosixPath(name).name
+        readable = Path(path) if path and Path(path).exists() else originals.path(owner, sha256)
         member_work = work / f"w{index}"
         member_work.mkdir()
         try:
-            text_state, text, error = read_text(base, path, member_work)
+            if readable is None:
+                text_state, text, error = "error", "", "Chưa đọc được tệp này."
+            else:
+                text_state, text, error = read_text(base, readable, member_work)
         finally:
             shutil.rmtree(member_work, ignore_errors=True)
         mime = mime_of(base)
-        result = originals.put(owner, path, sha256, base, mime)
-        if not result["stored"]:
-            Path(path).unlink(missing_ok=True)
-        elif result["new_blob"]:
-            new_blobs.append(sha256)
+        result = do_put(index, sha256, path, base, mime)
         parts = write_parts(job, fid, text) if text_state == "ok" else 0
         return {"fileId": fid, "path": name, "name": base, "size": size, "sha256": sha256, "mime": mime,
                 "stored": bool(result["stored"]), "storeNote": result["reason"], "textState": text_state,
                 "error": error, "parts": parts}
 
     try:
+        members = []
         if is_zip:
-            if not source_path.exists():
-                members = []
-            else:
+            if source_path.exists():
                 members = unpack_zip(source_path, work / "members")
-            total = len(members)
+                total = len(members)
+            else:
+                total = state.get("total", len(manifest))
         else:
             total = 1
         save_state(state="running", total=total, error=None)
@@ -167,36 +212,44 @@ def run_job(root, job_key, originals):
             for index, member in enumerate(members):
                 if index < len(manifest):
                     continue
-                manifest.append(row_for(index, member.path, member.file, member.error, member.size, member.sha256))
-                write_json(job / "manifest.json", manifest)
-                save_state()
-            source_sha = request.get("sha256") or ""
+                finish_row(row_for(index, member.path, member.file, member.error, member.size, member.sha256))
             if source_path.exists():
                 source_sha = sha256_file(source_path)
-                result = originals.put(owner, source_path, source_sha, request["fileName"], "application/zip")
-                if not result["stored"]:
-                    source_path.unlink(missing_ok=True)
-                elif result["new_blob"]:
-                    new_blobs.append(source_sha)
+                result = do_put("source", source_sha, source_path, request["fileName"], "application/zip")
                 source = {"sha256": source_sha, "stored": bool(result["stored"]), "storeNote": result["reason"]}
+                save_state(pending=None)
             else:
-                source = state.get("source") or {"sha256": source_sha, "stored": bool(originals.path(owner, source_sha)), "storeNote": None}
+                source = state.get("source")
+                if not source:
+                    pending = state.get("pending") or {}
+                    sha = pending.get("sha") or request.get("sha256") or ""
+                    result = pending.get("result") or {"stored": originals.path(owner, sha) is not None, "reason": None}
+                    if pending and not pending.get("put") and (originals.refs(owner, sha) or -1) > pending["before"]:
+                        put_refs.append(sha)
+                    source = {"sha256": sha, "stored": bool(result["stored"]), "storeNote": result.get("reason")}
         else:
             if not manifest:
-                if not source_path.exists():
+                pending = state.get("pending") or {}
+                if source_path.exists():
+                    sha = sha256_file(source_path)
+                    size = source_path.stat().st_size
+                elif pending.get("sha"):
+                    sha = pending["sha"]
+                    stored = originals.path(owner, sha)
+                    if stored is None:
+                        raise FileError("Thiếu tệp nguồn của tác vụ.")
+                    size = stored.stat().st_size
+                else:
                     raise FileError("Thiếu tệp nguồn của tác vụ.")
-                sha = sha256_file(source_path)
-                size = source_path.stat().st_size
-                manifest.append(row_for(0, request["fileName"], source_path, None, size, sha))
-                write_json(job / "manifest.json", manifest)
+                finish_row(row_for(0, request["fileName"], source_path, None, size, sha))
             first = manifest[0]
             source = {"sha256": first["sha256"], "stored": first["stored"], "storeNote": first["storeNote"]}
         shutil.rmtree(work, ignore_errors=True)
-        save_state(state="done", error=None, source=source)
+        save_state(state="done", error=None, source=source, pending=None)
     except Classified:
-        fail(CLASSIFIED_ERROR)
+        abort_job(root, job_key, originals, CLASSIFIED_ERROR)
     except FileError as error:
-        fail(str(error))
+        abort_job(root, job_key, originals, str(error))
 
 
 def main():

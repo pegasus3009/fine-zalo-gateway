@@ -129,7 +129,6 @@ class IngestTest(unittest.TestCase):
         self.assertIsNone(self.store.path(OWNER, sha("MẬT\nNội dung kín".encode())))
         self.assertTrue(self.store.path(OWNER, sha(b"da co")))
         self.assertEqual(self.store.usage(OWNER)["files"], 1)
-        self.assertEqual(self.store.usage(OWNER)["files"], 1)
 
     def test_quota_exceeded_keeps_text_marks_stored_false(self):
         small = Originals(self.root, b"s" * 32, quota=60, min_free=0)
@@ -169,6 +168,86 @@ class IngestTest(unittest.TestCase):
         self.assertEqual([r["textState"] for r in rows], ["ok", "error", "error"])
         self.assertTrue(rows[1]["error"])
         self.assertFalse(rows[1]["stored"])
+
+    def crash_after_put(self, nth, match=None):
+        real = self.store.put
+        calls = {"n": 0}
+
+        def wrapper(owner, src, sha_, name, mime, **kw):
+            result = real(owner, src, sha_, name, mime, **kw)
+            calls["n"] += 1
+            if calls["n"] == nth:
+                raise KeyboardInterrupt()
+            return result
+        return mock.patch.object(self.store, "put", wrapper)
+
+    def test_duplicate_members_then_classified_drops_every_ref(self):
+        job = self.make_job(make_zip([("a.txt", "giong"), ("b.txt", "giong"), ("z.txt", "MẬT\nkín")]))
+        ingest.run_job(self.root, KEY, self.store)
+        self.assertEqual(self.read(job, "state.json")["state"], "failed")
+        self.assertIsNone(self.store.path(OWNER, sha(b"giong")))
+        self.assertIsNone(self.store.refs(OWNER, sha(b"giong")))
+        self.assertEqual(self.store.usage(OWNER)["files"], 0)
+
+    def test_preexisting_blob_keeps_its_ref_after_classified_job(self):
+        old = self.root / "old.bin"
+        old.write_bytes(b"da co")
+        self.store.put(OWNER, old, sha(b"da co"), "old.txt", "text/plain")
+        self.make_job(make_zip([("a.txt", "da co"), ("z.txt", "MẬT\nkín")]))
+        ingest.run_job(self.root, KEY, self.store)
+        self.assertEqual(self.store.refs(OWNER, sha(b"da co")), 1)
+        self.assertEqual(self.store.release(OWNER, sha(b"da co")), 0)
+
+    def test_crash_right_after_put_single_file_resumes_with_one_ref(self):
+        job = self.make_job(b"noi dung don", "don.txt")
+        with self.crash_after_put(1):
+            with self.assertRaises(KeyboardInterrupt):
+                ingest.run_job(self.root, KEY, self.store)
+        self.assertFalse((job / "source.bin").exists())
+        ingest.run_job(self.root, KEY, self.store)
+        self.assertEqual(self.store.refs(OWNER, sha(b"noi dung don")), 1)
+        state = self.read(job, "state.json")
+        rows = self.read(job, "manifest.json")
+        self.assertEqual((state["state"], len(rows), rows[0]["textState"], rows[0]["stored"]), ("done", 1, "ok", True))
+        self.assertEqual((job / "text" / f"{rows[0]['fileId']}.1.txt").read_text(encoding="utf-8"), "noi dung don")
+
+    def test_crash_right_after_put_zip_member_resumes_with_one_ref(self):
+        job = self.make_job(make_zip([("a.txt", "mot"), ("b.txt", "hai")]))
+        with self.crash_after_put(1):
+            with self.assertRaises(KeyboardInterrupt):
+                ingest.run_job(self.root, KEY, self.store)
+        ingest.run_job(self.root, KEY, self.store)
+        self.assertEqual(self.read(job, "state.json")["state"], "done")
+        self.assertEqual(len(self.read(job, "manifest.json")), 2)
+        self.assertEqual(self.store.refs(OWNER, sha(b"mot")), 1)
+        self.assertEqual(self.store.refs(OWNER, sha(b"hai")), 1)
+
+    def test_crash_right_after_source_zip_put_keeps_total_and_one_ref(self):
+        data = make_zip([("a.txt", "mot"), ("b.txt", "hai")])
+        job = self.make_job(data)
+        with self.crash_after_put(3):
+            with self.assertRaises(KeyboardInterrupt):
+                ingest.run_job(self.root, KEY, self.store)
+        ingest.run_job(self.root, KEY, self.store)
+        state = self.read(job, "state.json")
+        self.assertEqual((state["state"], state["total"], state["done"]), ("done", 2, 2))
+        self.assertTrue(state["source"]["stored"])
+        self.assertEqual(self.store.refs(OWNER, sha(data)), 1)
+
+    def test_extract_path_rejects_huge_text_without_reading_it(self):
+        import tracemalloc
+        import processor
+        big = self.root / "big.txt"
+        with open(big, "wb") as handle:
+            handle.truncate(50 * 1024 * 1024)
+        tracemalloc.start()
+        try:
+            with self.assertRaises(processor.FileError):
+                processor.extract_path("big.txt", big, self.root, 10 ** 12)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 20 * 1024 * 1024)
 
 
 if __name__ == "__main__":

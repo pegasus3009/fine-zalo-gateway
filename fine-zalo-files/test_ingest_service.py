@@ -61,6 +61,21 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             svc.load_config({"ORIGINALS_SECRET": "short"})
 
+    def test_mark_failed_drops_put_refs(self):
+        import ingest
+        key = "c" * 64
+        job = self.root / "jobs" / key
+        job.mkdir(parents=True)
+        (job / "request.json").write_text(json.dumps({"fineOwner": OWNER, "fileName": "a.zip", "source": "source.bin"}))
+        sha = self.put(b"zzz")
+        ingest.write_json(job / "state.json", {"state": "running", "done": 1, "total": 2, "error": None, "putRefs": [sha]})
+        svc.mark_failed(self.root, self.store, key, "Xử lý tệp quá thời gian cho phép.")
+        state = json.loads((job / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["state"], state["putRefs"]), ("failed", []))
+        self.assertIsNone(self.store.refs(OWNER, sha))
+        svc.mark_failed(self.root, self.store, key, "lần hai")  # đã failed: không đổi
+        self.assertEqual(json.loads((job / "state.json").read_text(encoding="utf-8"))["error"], "Xử lý tệp quá thời gian cho phép.")
+
 
 if __name__ == "__main__":
     unittest.main()
