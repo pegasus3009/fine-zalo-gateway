@@ -561,9 +561,30 @@ def pdf_page_texts(source, count, work, deadline):
         texts.append(one.read_text("utf-8", errors="replace").strip())
     return texts
 
-def extract(name, data, work, deadline):
+def pdf_text(source, work, deadline):
+    count = pdf_page_count(source, work, deadline)
+    texts = pdf_page_texts(source, count, work, deadline)
+    scanned = [index for index, text in enumerate(texts) if needs_ocr(text)]
+    if len(scanned) > MAX_OCR_PAGES:
+        raise FileError(f"PDF có {len(scanned)} trang ảnh scan cần nhận dạng chữ, vượt {MAX_OCR_PAGES} trang; anh/chị tách tệp hoặc gửi bản Word giúp em.")
+    results = []
+    for index, text in enumerate(texts):
+        if index in scanned:
+            if classified(text):
+                raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
+            page = index + 1
+            command(["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile", "-scale-to", "2400", "-png", str(source), str(work / "page")], work, deadline)
+            text = ocr(work / "page.png", work, deadline)
+        results.append(text)
+        if classified(text):
+            raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
+        if sum(len(part) for part in results) > MAX_TEXT:
+            raise FileError("Văn bản vượt 1.000.000 ký tự; không tự cắt.")
+    return bounded_text("\n\n".join(results))
+
+def extract(name, data, work, deadline, limit=None):
     ext = safe_name(name)
-    limit = size_limit(ext)
+    limit = limit or size_limit(ext)
     if not data or len(data) > limit:
         raise FileError(size_error(limit))
     if ext in TEXT_TYPES:
@@ -602,7 +623,7 @@ def extract(name, data, work, deadline):
         converted = work / "input.docx"
         if not converted.exists() or converted.stat().st_size > limit:
             raise FileError("Chưa chuyển được DOC sang DOCX.")
-        return extract("input.docx", converted.read_bytes(), work, deadline)
+        return extract("input.docx", converted.read_bytes(), work, deadline, limit)
     if ext in ("rtf", "odt", "ods", "odp"):
         if (ext == "rtf" and not data.startswith(b"{\\rtf")) or (ext != "rtf" and not data.startswith(b"PK\x03\x04")):
             raise FileError("Tệp không đúng định dạng " + ext.upper() + ".")
@@ -611,7 +632,7 @@ def extract(name, data, work, deadline):
         converted = work / ("input." + target)
         if not converted.exists() or converted.stat().st_size > limit:
             raise FileError("Chưa chuyển được tệp " + ext.upper() + ".")
-        return extract("input." + target, converted.read_bytes(), work, deadline)
+        return extract("input." + target, converted.read_bytes(), work, deadline, limit)
     if ext in ("xls", "ppt"):
         if not data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
             raise FileError("File Office cũ không đúng định dạng.")
@@ -620,29 +641,11 @@ def extract(name, data, work, deadline):
         converted = work / ("input." + target)
         if not converted.exists() or converted.stat().st_size > limit:
             raise FileError("Chưa chuyển được tệp Office cũ.")
-        return extract("input." + target, converted.read_bytes(), work, deadline)
+        return extract("input." + target, converted.read_bytes(), work, deadline, limit)
     if ext == "pdf":
         if not data.startswith(b"%PDF-"):
             raise FileError("File không đúng định dạng PDF.")
-        count = pdf_page_count(source, work, deadline)
-        texts = pdf_page_texts(source, count, work, deadline)
-        scanned = [index for index, text in enumerate(texts) if needs_ocr(text)]
-        if len(scanned) > MAX_OCR_PAGES:
-            raise FileError(f"PDF có {len(scanned)} trang ảnh scan cần nhận dạng chữ, vượt {MAX_OCR_PAGES} trang; anh/chị tách tệp hoặc gửi bản Word giúp em.")
-        results = []
-        for index, text in enumerate(texts):
-            if index in scanned:
-                if classified(text):
-                    raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
-                page = index + 1
-                command(["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile", "-scale-to", "2400", "-png", str(source), str(work / "page")], work, deadline)
-                text = ocr(work / "page.png", work, deadline)
-            results.append(text)
-            if classified(text):
-                raise FileError("Tài liệu có dấu MẬT bị chặn; không gửi chữ hoặc file cho FINE.")
-            if sum(len(part) for part in results) > MAX_TEXT:
-                raise FileError("Văn bản vượt 1.000.000 ký tự; không tự cắt.")
-        return bounded_text("\n\n".join(results))
+        return pdf_text(source, work, deadline)
     if ext in ("png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"):
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = 20000000
@@ -661,6 +664,22 @@ def extract(name, data, work, deadline):
             raise FileError("Ảnh không hợp lệ hoặc quá lớn.") from None
         return bounded_text(ocr(work / "image.png", work, deadline))
     raise FileError("Loại file chưa đọc được.")
+
+def extract_path(name, path, work, deadline):
+    """Như extract nhưng đọc từ đĩa: PDF đọc thẳng từ path, loại khác đọc byte; giới hạn byte là MAX_INGEST."""
+    path = Path(path)
+    ext = safe_name(name)
+    size = path.stat().st_size
+    if not size or size > MAX_INGEST:
+        raise FileError(size_error(MAX_INGEST))
+    if ext == "pdf":
+        with open(path, "rb") as handle:
+            if handle.read(5) != b"%PDF-":
+                raise FileError("File không đúng định dạng PDF.")
+        if os.environ.get("FINE_FILE_SANDBOX") != "1":
+            raise FileError("OCR/PDF/DOC phải chạy trong vùng xử lý cục bộ không có mạng.")
+        return pdf_text(path, work, deadline)
+    return extract(name, path.read_bytes(), work, deadline, MAX_INGEST)
 
 def ocr(path, work, deadline):
     return command(["tesseract", str(path), "stdout", "-l", "vie+eng", "--psm", "3"], work, deadline)
