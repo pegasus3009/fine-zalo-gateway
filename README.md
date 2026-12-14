@@ -22,9 +22,11 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 - Nơi lưu bản gốc: volume Docker `fine-originals`, gắn tại `/originals` ở cả `zalo-gateway` và `zalo-ingest-worker`. Hạn mức mỗi chủ nick `ORIGINALS_QUOTA_PER_OWNER` (mặc định 5 GB); dưới `ORIGINALS_MIN_FREE` (mặc định 5 GB) đĩa trống thì không giữ thêm bản gốc.
 - **Volume `fine-originals` cần snapshot Hostinger định kỳ.** Đây là nơi duy nhất giữ bản gốc; mất volume là mất bản gốc (chữ đã vào Kho FINE vẫn còn).
 - Link tải bản gốc `/o/<token>`: ký HMAC, hạn 10 phút, dùng một lần, gắn với `sha256` và chủ sở hữu.
+- API của worker (trừ `/health`) chỉ nhận lời gọi có tiêu đề `x-worker-auth` = HMAC-SHA256(`ORIGINALS_SECRET`, "worker-api"); gateway tự gửi. Container khác trong `files-internal` (như bộ đọc tệp) không gọi được `/originals/release` hay `/ingest/start`.
 - Quyền thư mục: gateway chạy user `node` (uid 1000), không root và không cần capability nào. Worker chạy cùng uid 1000 (đặt umask 077, tệp 0600) nên hai bên đọc ghi được tệp của nhau; service `fine-originals-init` chỉnh quyền volume một lần.
 - Biến môi trường:
-  - `ORIGINALS_SECRET` (bắt buộc, ít nhất 32 ký tự ngẫu nhiên; dùng chung cho gateway và worker để tạo khoá chủ sở hữu và ký link). Thiếu thì compose không chạy.
+  - `ORIGINALS_SECRET` (bắt buộc, ít nhất 32 ký tự ngẫu nhiên; dùng chung cho gateway và worker để tạo khoá chủ sở hữu, ký link và xác thực lời gọi gateway → worker). Thiếu hoặc để trống thì compose không chạy (`.env.example` cố ý để trống).
+  - **Tạo `ORIGINALS_SECRET` một lần** (`openssl rand -hex 32`), **lưu bản sao an toàn** cùng snapshot volume, và **không bao giờ đổi**: tên thư mục và khóa tra cứu bản gốc của từng chủ nick tính từ khóa này, đổi khóa là mất đường tới mọi bản gốc đã lưu.
   - `ORIGINALS_QUOTA_PER_OWNER=5368709120`, `ORIGINALS_MIN_FREE=5368709120` (tùy chọn).
   - `FINE_INGEST_URL` (tùy chọn; để trống thì suy ra từ `FINE_WEBHOOK_URL`).
   - Đặt trong phần biến môi trường của Docker Manager cùng `DOMAIN` và `GATEWAY_SECRET`, hoặc theo mẫu `.env.example`.

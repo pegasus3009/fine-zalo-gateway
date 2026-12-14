@@ -145,6 +145,47 @@ class IngestTest(unittest.TestCase):
         self.assertFalse(state["source"]["stored"])
         self.assertTrue(state["source"]["storeNote"])
 
+    def make_keep_zip_job(self, data, unzip):
+        job = self.make_job(data)
+        request = self.read(job, "request.json")
+        request["unzip"] = unzip
+        (job / "request.json").write_text(json.dumps(request), encoding="utf-8")
+        return job
+
+    def test_unzip_false_stores_zip_as_one_original_without_text(self):
+        data = make_zip([("a.txt", "Xin chào a"), ("b.txt", "Nội dung b")])
+        job = self.make_keep_zip_job(data, False)
+        with mock.patch.dict(os.environ, {"FINE_FILE_SANDBOX": "1"}):
+            ingest.run_job(self.root, KEY, self.store)
+        rows = self.read(job, "manifest.json")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["name"], rows[0]["sha256"], rows[0]["mime"]), ("goi.zip", sha(data), "application/zip"))
+        self.assertEqual((rows[0]["textState"], rows[0]["parts"], rows[0]["error"], rows[0]["stored"]), ("empty", 0, None, True))
+        self.assertFalse((job / "text").exists() and any((job / "text").iterdir()))
+        self.assertEqual(self.store.usage(OWNER)["files"], 1)  # chỉ ZIP, không có tệp con
+        self.assertEqual(self.store.refs(OWNER, sha(data)), 1)
+        state = self.read(job, "state.json")
+        self.assertEqual((state["state"], state["source"]["sha256"], state["source"]["stored"]), ("done", sha(data), True))
+
+    def test_unzip_false_still_blocks_classified_zip(self):
+        job = self.make_keep_zip_job(make_zip([("z.txt", "MẬT\nNội dung kín")]), False)
+        with mock.patch.dict(os.environ, {"FINE_FILE_SANDBOX": "1"}):
+            ingest.run_job(self.root, KEY, self.store)
+        self.assertEqual(self.read(job, "state.json")["state"], "failed")
+        self.assertEqual(self.store.usage(OWNER)["files"], 0)
+
+    def test_unzip_true_or_null_unpacks(self):
+        for unzip in (True, None):
+            with self.subTest(unzip=unzip):
+                key = ("b" if unzip else "c") * 64
+                job = self.root / "jobs" / key
+                job.mkdir(parents=True)
+                data = make_zip([("a.txt", "Xin chào a"), ("b.txt", f"Nội dung {unzip}")])
+                (job / "source.bin").write_bytes(data)
+                (job / "request.json").write_text(json.dumps({"fineOwner": OWNER, "fileName": "goi.zip", "source": "source.bin", "unzip": unzip}), encoding="utf-8")
+                ingest.run_job(self.root, key, self.store)
+                self.assertEqual(len(self.read(job, "manifest.json")), 2)
+
     def test_single_pdf_not_zip_is_one_row(self):
         data = make_pdf("Bao cao thang muoi hai")
         job = self.make_job(data, "bao-cao.pdf")

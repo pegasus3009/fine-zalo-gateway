@@ -93,12 +93,14 @@ services:
     restart: "no"
 
   # Giải nén, cất bản gốc theo SHA-256, đọc chữ. Không mạng ra ngoài; cổng 8092 chỉ trên files-internal.
-  # PID 1 là chính python (entrypoint dạng exec, không qua shell): container khởi động lại thì tác vụ
-  # đang "running" giữ nguyên trạng thái để gateway gọi lại start và chạy tiếp.
+  # init: true (tini làm PID 1) dọn tiến trình cháu (soffice/tesseract) còn sót sau killpg, không vượt pids_limit.
+  # Container khởi động lại thì tác vụ đang "running" giữ nguyên trạng thái để gateway gọi lại start và chạy tiếp.
+  # API (trừ /health) cần tiêu đề x-worker-auth suy ra từ ORIGINALS_SECRET.
   zalo-ingest-worker:
     image: ghcr.io/pegasus3009/fine-zalo-files:latest
     pull_policy: always
     restart: unless-stopped
+    init: true
     depends_on:
       fine-originals-init:
         condition: service_completed_successfully

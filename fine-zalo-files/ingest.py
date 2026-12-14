@@ -133,7 +133,9 @@ def run_job(root, job_key, originals):
     work = job / "work"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
-    is_zip = ext_of(request["fileName"]) == "zip"
+    # "không giải nén" (request unzip false): ZIP được cất nguyên như một tệp, chỉ dò dấu MẬT, không lấy chữ.
+    keep_zip = ext_of(request["fileName"]) == "zip" and request.get("unzip", True) is False
+    is_zip = ext_of(request["fileName"]) == "zip" and not keep_zip
 
     def save_state(**changes):
         state.update(changes)
@@ -166,6 +168,27 @@ def run_job(root, job_key, originals):
                             "put": True, "result": result})
         return result
 
+    def scan_kept_zip():
+        """ZIP giữ nguyên vẫn bị chặn nếu tệp con có dấu MẬT: đọc từng tệp con rồi bỏ chữ.
+        ZIP không mở được (vượt giới hạn, hỏng) thì như tệp không đọc được: vẫn cất bản gốc."""
+        try:
+            members = unpack_zip(source_path, work / "scan")
+        except FileError:
+            return
+        try:
+            for index, member in enumerate(members):
+                if member.error or not member.file:
+                    continue
+                member_work = work / f"s{index}"
+                member_work.mkdir()
+                try:
+                    read_text(PurePosixPath(member.path).name, member.file, member_work)
+                finally:
+                    shutil.rmtree(member_work, ignore_errors=True)
+                    Path(member.file).unlink(missing_ok=True)
+        finally:
+            shutil.rmtree(work / "scan", ignore_errors=True)
+
     def finish_row(row):
         manifest.append(row)
         write_json(job / "manifest.json", manifest)
@@ -183,7 +206,9 @@ def run_job(root, job_key, originals):
         member_work = work / f"w{index}"
         member_work.mkdir()
         try:
-            if readable is None:
+            if keep_zip:
+                text_state, text, error = "empty", "", None  # chỉ giữ bản gốc ZIP (đã dò MẬT), không có chữ
+            elif readable is None:
                 text_state, text, error = "error", "", "Chưa đọc được tệp này."
             else:
                 text_state, text, error = read_text(base, readable, member_work)
@@ -241,6 +266,8 @@ def run_job(root, job_key, originals):
                     size = stored.stat().st_size
                 else:
                     raise FileError("Thiếu tệp nguồn của tác vụ.")
+                if keep_zip and source_path.exists():
+                    scan_kept_zip()
                 finish_row(row_for(0, request["fileName"], source_path, None, size, sha))
             first = manifest[0]
             source = {"sha256": first["sha256"], "stored": first["stored"], "storeNote": first["storeNote"]}

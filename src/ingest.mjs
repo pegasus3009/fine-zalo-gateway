@@ -26,6 +26,11 @@ export function signBody(body, ts, secret) {
   return "sha256=" + crypto.createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
 }
 
+/** Khóa xác thực gọi zalo-ingest-worker: HMAC(ORIGINALS_SECRET, "worker-api"), gửi trong x-worker-auth (ingest_service.py worker_token). */
+export function workerToken(secret) {
+  return secret ? crypto.createHmac("sha256", secret).update("worker-api").digest("hex") : "";
+}
+
 /** Tên tải về an toàn cho tiêu đề HTTP: bỏ ký tự điều khiển, dấu nháy, gạch chéo, chấm phẩy; mã hóa RFC 5987. */
 export function contentDisposition(name) {
   const clean = String(name || "").normalize("NFC").replace(/[\x00-\x1f\x7f"\\/;:<>|?*]/g, "_").replace(/\s+/g, " ").trim().slice(0, 180) || "tep";
@@ -55,7 +60,9 @@ export function createIngest(opts) {
   const now = opts.now || Date.now;
   const pythonBin = opts.pythonBin || "python3";
   const processorPath = opts.processorPath || new URL("../fine-zalo-files/processor.py", import.meta.url).pathname;
-  const workerOwner = opts.workerOwner ?? { uid: 65534, gid: 65534 };
+  // Gateway (user node) và worker cùng chạy uid 1000 trên volume fine-originals (docker-compose.yml).
+  const workerOwner = opts.workerOwner ?? { uid: 1000, gid: 1000 };
+  const workerAuth = { "x-worker-auth": workerToken(secret) };
   const jobsDir = path.join(root, "jobs");
   const sentDir = path.join(data, "ingest");
   const nonceDir = path.join(data, "link-nonces");
@@ -113,7 +120,7 @@ export function createIngest(opts) {
 
   async function startWorker(key) {
     try {
-      const r = await fetch(`${workerUrl}/ingest/start`, { method: "POST", headers: { "x-file-job": key }, signal: AbortSignal.timeout(10_000) });
+      const r = await fetch(`${workerUrl}/ingest/start`, { method: "POST", headers: { ...workerAuth, "x-file-job": key }, signal: AbortSignal.timeout(10_000) });
       const body = await r.json().catch(() => ({}));
       return Boolean(body.started);
     } catch { return false; }
@@ -140,7 +147,7 @@ export function createIngest(opts) {
       }
       bySha.set(`${meta.fineOwner}:${got.sha256}`, key);
       shareWithWorker(dest);
-      writeJson(path.join(dir, "request.json"), { fineOwner: meta.fineOwner, fileName: file.fileName, source: "source.bin", sha256: got.sha256, size: got.size });
+      writeJson(path.join(dir, "request.json"), { fineOwner: meta.fineOwner, fileName: file.fileName, source: "source.bin", sha256: got.sha256, size: got.size, unzip: meta.plan.unzip ?? null });
       shareWithWorker(path.join(dir, "request.json"));
       shareWithWorker(dir);
     } catch (error) {
@@ -159,10 +166,12 @@ export function createIngest(opts) {
     if (!message || typeof message !== "object") throw httpError(400, "Thiếu tin nhắn.");
     const file = gatewayFile(message);
     if (!file || (!file.url && !file.contentBase64)) throw httpError(400, "Tin nhắn không có tệp để lưu.");
-    const plan = input.plan ?? { folder: null, classify: null };
+    const plan = input.plan ?? { folder: null, classify: null, unzip: null };
+    // unzip false ("không giải nén"): ZIP được cất nguyên một bản gốc, không mở các tệp con.
+    const okUnzip = plan.unzip === undefined || plan.unzip === null || typeof plan.unzip === "boolean";
     const okFolder = plan.folder === null || (typeof plan.folder === "string" && plan.folder.length <= 300);
     const okClassify = plan.classify === null || (Array.isArray(plan.classify) && plan.classify.length <= 100 && plan.classify.every((x) => typeof x === "string" && x.length <= 100));
-    if (typeof plan !== "object" || !okFolder || !okClassify) throw httpError(400, "Yêu cầu lưu không hợp lệ.");
+    if (typeof plan !== "object" || !okFolder || !okClassify || !okUnzip) throw httpError(400, "Yêu cầu lưu không hợp lệ.");
     const msgId = String(message.msgId || message.id || message.cliMsgId || "");
     const source = file.url || file.fileName;
     const key = crypto.createHash("sha256").update(JSON.stringify([fineOwner, conn.id, msgId, source])).digest("hex");
@@ -178,7 +187,7 @@ export function createIngest(opts) {
     downloading.add(key);
     byIdentity.set(identity, key);
     shareWithWorker(jobPath(key));
-    const meta = { fineOwner, connectionId: conn.id, msgId, threadId: String(message.threadId || ""), fileName: file.fileName, plan: { folder: plan.folder ?? null, classify: plan.classify ?? null }, createdAt: new Date(now()).toISOString() };
+    const meta = { fineOwner, connectionId: conn.id, msgId, threadId: String(message.threadId || ""), fileName: file.fileName, plan: { folder: plan.folder ?? null, classify: plan.classify ?? null, unzip: plan.unzip ?? null }, createdAt: new Date(now()).toISOString() };
     writeJson(jobPath(key, "gateway.json"), meta);
     runJob(key, file, meta).catch(() => {});
     return { jobKey: key, state: { state: "downloading", done: 0, total: 0, error: null } };
@@ -214,8 +223,9 @@ export function createIngest(opts) {
       await postFine({ kind: "manifest", jobKey: key, fineOwner: meta.fineOwner, connectionId: meta.connectionId, msgId: meta.msgId, threadId: meta.threadId, fileName: meta.fileName, plan: meta.plan, state: state.state, error: state.error ?? null, source: state.source ?? null, ...(state.duplicateOf ? { duplicateOf: state.duplicateOf } : {}), manifest });
       pointer.manifest = true; save();
     }
+    // Chỉ tác vụ done mới có chữ để giao: tác vụ failed (kể cả MẬT) hay duplicate không đẩy chữ của tệp nào.
     let index = 0;
-    for (const row of manifest) {
+    for (const row of state.state === "done" ? manifest : []) {
       for (let n = 1; n <= (row.parts || 0); n++, index++) {
         if (index < pointer.parts) continue;
         let text;
@@ -277,9 +287,14 @@ export function createIngest(opts) {
     if (!body || typeof body.o !== "string" || !UUID_RE.test(body.o) || !SHA_RE.test(String(body.s)) || typeof body.n !== "string" || !NONCE_RE.test(String(body.nonce)) || !Number.isInteger(body.exp)) return null;
     return body;
   }
-  async function workerJson(url, init) {
+  async function workerJson(url, init = {}, { notSentStatus = 502 } = {}) {
     let r;
-    try { r = await fetch(`${workerUrl}${url}`, { ...init, signal: AbortSignal.timeout(15_000) }); } catch { throw httpError(502, WORKER_DOWN); }
+    try { r = await fetch(`${workerUrl}${url}`, { ...init, headers: { ...(init.headers || {}), ...workerAuth }, signal: AbortSignal.timeout(15_000) }); }
+    catch (error) {
+      // ECONNREFUSED/ENOTFOUND: yêu cầu chưa rời gateway, chắc chắn chưa có gì thay đổi ở worker.
+      const codes = [error?.code, error?.cause?.code, ...(error?.cause?.errors || []).map((e) => e?.code)];
+      throw httpError(codes.some((code) => code === "ECONNREFUSED" || code === "ENOTFOUND") ? notSentStatus : 502, WORKER_DOWN);
+    }
     const bodyJson = await r.json().catch(() => ({}));
     return { status: r.status, body: bodyJson };
   }
@@ -327,7 +342,7 @@ export function createIngest(opts) {
     api.post("/originals/release", wrap(async (req, res) => {
       const { fineOwner, sha256 } = req.body || {};
       if (typeof fineOwner !== "string" || !UUID_RE.test(fineOwner) || typeof sha256 !== "string" || !SHA_RE.test(sha256)) throw httpError(400, "fineOwner hoặc sha256 không hợp lệ.");
-      const r = await workerJson("/originals/release", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fineOwner, sha256 }) });
+      const r = await workerJson("/originals/release", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fineOwner, sha256 }) }, { notSentStatus: 503 });
       res.status(r.status).json(r.body);
     }));
     api.get("/originals/usage", wrap(async (req, res) => {

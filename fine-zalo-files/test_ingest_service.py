@@ -20,14 +20,16 @@ class ServiceTest(unittest.TestCase):
         self.root = Path(tmp.name)
         svc.STATE["root"] = self.root
         svc.STATE["store"] = self.store = Originals(self.root, b"s" * 32, 10 ** 6, 0)
+        svc.STATE["token"] = svc.worker_token("s" * 32)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), svc.Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def call(self, method, path, body=None, headers=None):
+    def call(self, method, path, body=None, headers=None, auth=True):
         con = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
-        con.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers or {})
+        sent = {**({"x-worker-auth": svc.worker_token("s" * 32)} if auth else {}), **(headers or {})}
+        con.request(method, path, body=json.dumps(body) if body is not None else None, headers=sent)
         r = con.getresponse()
         return r.status, json.loads(r.read())
 
@@ -56,6 +58,22 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.call("POST", "/originals/release", {"fineOwner": OWNER, "sha256": "A" * 64})[0], 400)
         self.assertEqual(self.call("POST", "/ingest/start", headers={"x-file-job": "zz"})[0], 400)
         self.assertEqual(self.call("POST", "/ingest/start", headers={"x-file-job": "a" * 64})[0], 404)
+
+    def test_api_requires_worker_auth(self):
+        sha = self.put(b"abc")
+        self.assertEqual(self.call("GET", "/health", auth=False)[0], 200)
+        for headers in ({}, {"x-worker-auth": "0" * 64}):
+            self.assertEqual(self.call("GET", f"/originals/usage?fineOwner={OWNER}", headers=headers, auth=False)[0], 401)
+            self.assertEqual(self.call("GET", f"/originals/path?fineOwner={OWNER}&sha256={sha}", headers=headers, auth=False)[0], 401)
+            self.assertEqual(self.call("POST", "/originals/release", {"fineOwner": OWNER, "sha256": sha}, headers=headers, auth=False)[0], 401)
+            self.assertEqual(self.call("POST", "/ingest/start", headers={**headers, "x-file-job": "a" * 64}, auth=False)[0], 401)
+        self.assertEqual(self.store.refs(OWNER, sha), 1)  # không có gì bị trả lại
+        svc.STATE["token"] = None  # chưa cấu hình khóa: từ chối hết
+        self.assertEqual(self.call("GET", f"/originals/usage?fineOwner={OWNER}")[0], 401)
+
+    def test_worker_token_matches_gateway(self):
+        import hashlib, hmac
+        self.assertEqual(svc.worker_token("k" * 40), hmac.new(b"k" * 40, b"worker-api", hashlib.sha256).hexdigest())
 
     def test_config_refuses_short_secret(self):
         with self.assertRaises(SystemExit):

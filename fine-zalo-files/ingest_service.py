@@ -2,6 +2,8 @@
 
 Không ghi log tài liệu, đường dẫn hay nội dung yêu cầu.
 """
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -20,7 +22,12 @@ JOB_SECONDS = 1800
 KEY_RE = re.compile(r"[a-f0-9]{64}")
 SHA_RE = re.compile(r"[a-f0-9]{64}")
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-STATE = {"store": None, "root": None}
+STATE = {"store": None, "root": None, "token": None}
+
+
+def worker_token(secret):
+    """Khóa gọi API worker: HMAC(ORIGINALS_SECRET, "worker-api") (gateway src/ingest.mjs workerToken)."""
+    return hmac.new(secret.encode(), b"worker-api", hashlib.sha256).hexdigest()
 
 
 def load_config(env=os.environ):
@@ -104,6 +111,15 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def authorized(self):
+        """Mọi API trừ /health cần x-worker-auth đúng; sai hoặc chưa cấu hình thì trả 401."""
+        token = STATE.get("token")
+        given = self.headers.get("x-worker-auth", "")
+        if token and hmac.compare_digest(given.encode(), token.encode()):
+            return True
+        self.reply(401, {"ok": False, "error": "Không có quyền."})
+        return False
+
     def do_GET(self):
         url = urlparse(self.path)
         query = parse_qs(url.query)
@@ -111,6 +127,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/health":
             ok = root.is_dir() and os.access(root, os.W_OK)
             return self.reply(200 if ok else 503, {"ok": ok})
+        if not self.authorized():
+            return None
         owner = (query.get("fineOwner") or [""])[0]
         if url.path in ("/originals/usage", "/originals/path"):
             if not UUID_RE.fullmatch(owner):
@@ -129,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.connection.settimeout(30)
         store, root = STATE["store"], STATE["root"]
+        if not self.authorized():
+            return None
         if self.path == "/ingest/start":
             key = self.headers.get("x-file-job", "")
             if not KEY_RE.fullmatch(key):
@@ -158,6 +178,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     os.umask(0o077)
     STATE["root"], STATE["store"] = load_config()
+    STATE["token"] = worker_token(os.environ["ORIGINALS_SECRET"])
     (STATE["root"] / "jobs").mkdir(exist_ok=True)
     ThreadingHTTPServer(("0.0.0.0", 8092), Handler).serve_forever()
 

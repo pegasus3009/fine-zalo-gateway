@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import express from "express";
-import { createIngest, signBody } from "../src/ingest.mjs";
+import { createIngest, signBody, workerToken } from "../src/ingest.mjs";
 
 const OWNER = "0b9c2c1e-1111-4222-8333-444455556666";
 const OTHER = "9d9c2c1e-1111-4222-8333-444455556666";
@@ -35,9 +35,10 @@ async function until(fn, ms = 3000) {
 async function setup(options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ing-root-"));
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "ing-data-"));
-  const worker = { starts: [], startedAnswers: [], stored: new Map(), releases: [] };
+  const worker = { starts: [], startedAnswers: [], stored: new Map(), releases: [], auth: [] };
   const workerSrv = await listen((req, res) => {
     const url = new URL(req.url, "http://x");
+    worker.auth.push(req.headers["x-worker-auth"]);
     const reply = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
     if (req.method === "POST" && url.pathname === "/ingest/start") {
       worker.starts.push(req.headers["x-file-job"]);
@@ -452,4 +453,75 @@ test("tác vụ running đứng yên quá 120 giây: gọi lại /ingest/start, 
     await c.ingest.pump();
     assert.equal(c.worker.starts.length, 2);
   } finally { c.close(); }
+});
+
+test("mọi lời gọi worker mang x-worker-auth = HMAC(ORIGINALS_SECRET, \"worker-api\")", async () => {
+  const c = await setup();
+  try {
+    const want = createHmac("sha256", SECRET).update("worker-api").digest("hex");
+    assert.equal(workerToken(SECRET), want);
+    await c.post("/api/connections/z1/ingest", body());
+    await until(() => c.worker.starts.length === 1);
+    storeOriginal(c, OWNER, SHA, "ABC");
+    await linkOf(c);
+    await c.post("/api/originals/release", { fineOwner: OWNER, sha256: SHA });
+    await fetch(`${c.base}/api/originals/usage?fineOwner=${OWNER}`);
+    assert.ok(c.worker.auth.length >= 4);
+    assert.ok(c.worker.auth.every((h) => h === want), JSON.stringify(c.worker.auth));
+  } finally { c.close(); }
+});
+
+test("plan.unzip: boolean|null đi vào gateway.json, request.json và manifest; giá trị lạ bị từ chối", async () => {
+  const c = await setup({ download: async (url, dest) => { fs.writeFileSync(dest, url); return { size: url.length, sha256: createHash("sha256").update(url).digest("hex") }; } });
+  try {
+    assert.equal((await c.post("/api/connections/z1/ingest", body({ plan: { folder: null, classify: null, unzip: "no" } }))).status, 400);
+    const a = await (await c.post("/api/connections/z1/ingest", body({ plan: { folder: null, classify: null, unzip: false } }))).json();
+    await until(() => fs.existsSync(path.join(c.root, "jobs", a.jobKey, "request.json")));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(c.root, "jobs", a.jobKey, "request.json"), "utf8")).unzip, false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(c.root, "jobs", a.jobKey, "gateway.json"), "utf8")).plan.unzip, false);
+    const m2 = msg({ msgId: "m2", attachment: { ...msg().attachment, url: "https://file-stal-1.dlfl.vn/c/x.zip" } });
+    const b = await (await c.post("/api/connections/z1/ingest", body({ message: m2, plan: { folder: null, classify: null } }))).json();
+    await until(() => fs.existsSync(path.join(c.root, "jobs", b.jobKey, "request.json")));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(c.root, "jobs", b.jobKey, "request.json"), "utf8")).unzip, null);
+    fs.writeFileSync(path.join(c.root, "jobs", a.jobKey, "state.json"), JSON.stringify({ state: "done", done: 0, total: 0, error: null }));
+    fs.writeFileSync(path.join(c.root, "jobs", a.jobKey, "manifest.json"), "[]");
+    await c.ingest.pump();
+    const manifest = c.fine.bodies.find((x) => x.json.kind === "manifest" && x.json.jobKey === a.jobKey).json;
+    assert.equal(manifest.plan.unzip, false);
+  } finally { c.close(); }
+});
+
+test("tác vụ failed có manifest và chữ (MẬT giữa chừng): chỉ giao manifest và done, không đẩy chữ", async () => {
+  const c = await setup();
+  try {
+    const key = "8".repeat(64);
+    seedDone(c, key, { state: "failed" });
+    await c.ingest.pump();
+    assert.deepEqual(c.fine.bodies.map((b) => b.json.kind), ["manifest", "done"]);
+  } finally { c.close(); }
+});
+
+test("release: worker không nhận kết nối (ECONNREFUSED) trả 503 để FINE thử lại; usage vẫn 502", async () => {
+  const dead = await listen(() => {});
+  const port = new URL(dead.url).port;
+  await new Promise((r) => dead.server.close(r));
+  const c = await setup({ extra: { workerUrl: `http://127.0.0.1:${port}` } });
+  try {
+    const r = await c.post("/api/originals/release", { fineOwner: OWNER, sha256: SHA });
+    assert.equal(r.status, 503);
+    assert.equal((await fetch(`${c.base}/api/originals/usage?fineOwner=${OWNER}`)).status, 502);
+  } finally { c.close(); }
+});
+
+test("chủ sở hữu mặc định của tệp chia cho worker là uid/gid 1000", async () => {
+  const calls = [];
+  const orig = fs.chownSync;
+  fs.chownSync = (p, uid, gid) => { calls.push([uid, gid]); };
+  const c = await setup();
+  try {
+    await c.post("/api/connections/z1/ingest", body());
+    await until(() => c.worker.starts.length === 1);
+    assert.ok(calls.length > 0);
+    assert.ok(calls.every(([u, g]) => u === 1000 && g === 1000));
+  } finally { fs.chownSync = orig; c.close(); }
 });
