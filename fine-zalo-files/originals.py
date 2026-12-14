@@ -53,7 +53,7 @@ class Originals:
     def _unlink(self, okey: str, sha256: str):
         try:
             self._blob_path(okey, sha256).unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
 
     def put(self, fine_owner, src, sha256, name, mime, now=None):
@@ -70,14 +70,22 @@ class Originals:
                     "SELECT 1 FROM blobs WHERE owner_key=? AND sha256=?",
                     (okey, sha256)).fetchone()
                 if row:
+                    dest = self._blob_path(okey, sha256)
+                    restored = False
+                    if not dest.exists() and src.exists():
+                        for d in (dest.parent.parent, dest.parent):
+                            d.mkdir(mode=0o700, exist_ok=True)
+                        os.replace(src, dest)
+                        restored = True
                     con.execute(
                         "UPDATE blobs SET refs=refs+1, zero_at=NULL"
                         " WHERE owner_key=? AND sha256=?", (okey, sha256))
                     con.execute("COMMIT")
-                    try:
-                        src.unlink()
-                    except FileNotFoundError:
-                        pass
+                    if not restored:
+                        try:
+                            src.unlink()
+                        except OSError:
+                            pass
                     return {"stored": True, "new_blob": False, "reason": None}
                 size = src.stat().st_size
                 used = con.execute(
@@ -137,7 +145,6 @@ class Originals:
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
-            to_delete = []
             for h in sha256s:
                 if not self._valid(h):
                     continue
@@ -149,7 +156,7 @@ class Originals:
                 if row[0] - 1 <= 0:
                     con.execute("DELETE FROM blobs WHERE owner_key=? AND sha256=?",
                                 (okey, h))
-                    to_delete.append(h)
+                    self._unlink(okey, h)
                 else:
                     con.execute(
                         "UPDATE blobs SET refs=refs-1 WHERE owner_key=? AND sha256=?",
@@ -157,8 +164,6 @@ class Originals:
             con.execute("COMMIT")
         finally:
             con.close()
-        for h in to_delete:
-            self._unlink(okey, h)
 
     def path(self, fine_owner, sha256):
         if not self._valid(sha256):
@@ -200,9 +205,8 @@ class Originals:
             for okey, h in rows:
                 con.execute("DELETE FROM blobs WHERE owner_key=? AND sha256=?",
                             (okey, h))
+                self._unlink(okey, h)
             con.execute("COMMIT")
         finally:
             con.close()
-        for okey, h in rows:
-            self._unlink(okey, h)
         return len(rows)

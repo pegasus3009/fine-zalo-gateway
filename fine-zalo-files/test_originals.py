@@ -153,6 +153,60 @@ class OriginalsTest(unittest.TestCase):
             self.store.put("o1", s, "../../etc/passwd", "a", "t")
         self.assertIsNone(self.store.path("o1", "../x"))
 
+    def test_dedup_put_restores_missing_blob_file(self):
+        data = b"lost"
+        self.put(data)
+        self.store.path("o1", sha(data)).unlink()
+        r = self.put(data)
+        self.assertTrue(r["stored"])
+        p = self.store.path("o1", sha(data))
+        self.assertIsNotNone(p)
+        self.assertEqual(p.read_bytes(), data)
+        self.assertEqual(self.refs("o1", sha(data)), 2)
+
+    def _assert_locked_during_unlink(self, trigger, data):
+        h = sha(data)
+        seen = []
+        real = self.store._unlink
+
+        def spy(okey, sha256):
+            import sqlite3
+            con = sqlite3.connect(self.root / "index.db", timeout=0.05,
+                                  isolation_level=None)
+            try:
+                with self.assertRaises(sqlite3.OperationalError):
+                    con.execute("BEGIN IMMEDIATE")
+                seen.append(True)
+            finally:
+                con.close()
+            real(okey, sha256)
+
+        self.store._unlink = spy
+        trigger(h)
+        self.assertEqual(seen, [True])
+
+    def test_drop_new_unlinks_while_lock_held(self):
+        data = b"d1"
+        self.put(data)
+        self._assert_locked_during_unlink(
+            lambda h: self.store.drop_new("o1", [h]), data)
+        self.assertIsNone(self.store.path("o1", sha(data)))
+
+    def test_sweep_unlinks_while_lock_held(self):
+        data = b"s1"
+        self.put(data)
+        self.store.release("o1", sha(data))
+        self._assert_locked_during_unlink(
+            lambda h: self.store.sweep(now=time_now() + 8 * DAY), data)
+        self.assertIsNone(self.store.path("o1", sha(data)))
+
+    def test_unlink_oserror_does_not_break_sweep(self):
+        data = b"s2"
+        self.put(data)
+        self.store.release("o1", sha(data))
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError):
+            self.assertEqual(self.store.sweep(now=time_now() + 8 * DAY), 1)
+
 
 def time_now():
     import time
