@@ -206,7 +206,20 @@ Bot Fineai phải làm được việc tương tự:
   - phân loại không bịa giá trị khi văn bản không có.
 - **Chạy thật trên VPS** với `2110161.zip` sau khi được phép triển khai.
 
-## 10. Để người làm tự quyết
+## 10. Các điểm đã chốt sau vòng kiểm tra (quyết định của người thiết kế, chủ dự án có thể sửa)
+
+- **Chủ của tệp:** là tài khoản FINE mà FINE đã xác định cho tin nhắn (chủ nick, hoặc khách thuê được ánh xạ qua `zaloTenantMessageOwner`). FINE truyền `fineOwner` trong lệnh `ingest`. Gateway tin giá trị này vì lệnh đã được ký bằng `GATEWAY_SECRET`. Hạn mức, chống trùng và quyền tải đều tính theo `fineOwner`, không theo `c.owner` của nick.
+- **Trả kết quả:** đẩy bằng webhook ký (đường đẩy tin hiện đang chạy trên VPS). Nếu một tác vụ quá 10 phút chưa `done`, cron của FINE gọi `GET /api/connections/:id/ingest/:job` để kéo bản kê và các phần còn thiếu. Hai đường dùng chung khóa idempotent.
+- **Xóa:** đưa tài liệu vào thùng rác không giảm số đếm. Chỉ khi xóa hẳn (hết 30 ngày hoặc xóa vĩnh viễn) mới giảm. Khôi phục không cần làm gì thêm.
+- **MẬT:** chỉ xóa những bản gốc mà gói này mới thêm vào (số đếm về 0). Tệp có sẵn từ trước và đang được tài liệu khác dùng thì giữ nguyên, nhưng không tạo liên kết mới.
+- **Trùng:**
+  - tính trên toàn kho của chủ (không tính thùng rác);
+  - trùng thì không tạo tài liệu mới, kể cả khi yêu cầu nói thư mục khác. Tin tổng kết ghi "đã có ở <thư mục>";
+  - tài liệu cũ đang nằm trong thùng rác thì coi như chưa có: tạo tài liệu mới, dùng lại bản gốc.
+- **Tách tải nặng:** thêm container `zalo-ingest-worker` riêng (cùng ảnh `fine-zalo-files`, 1 CPU, 1 GB, mạng nội bộ, đọc/ghi `/originals`) cho tác vụ lưu. `zalo-file-processor` hiện có tiếp tục phục vụ việc đọc tệp trong chat. Mỗi worker xử lý một tác vụ tại một thời điểm, các tác vụ khác xếp hàng.
+- **Đĩa:** trước khi triển khai, đọc dung lượng đĩa VPS và đặt `ORIGINALS_QUOTA_PER_OWNER` / `ORIGINALS_MIN_FREE` theo số thật. Mặc định 5 GB / 5 GB.
+
+## 11. Để người làm tự quyết
 
 - Dùng `fine_items` hay bảng mới `fine_originals` cho bản ghi ZIP gốc: chọn cách ít đụng dữ liệu cũ nhất. Đụng hàm hoặc trigger của `fine_items` thì phải dry-run theo `AGENTS.md`.
 - Metadata kho gốc: JSONL hay SQLite.
