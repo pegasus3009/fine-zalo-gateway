@@ -1,5 +1,9 @@
 import base64
+import hashlib
+import tempfile
+import tracemalloc
 import unittest
+from pathlib import Path
 
 import google_drive as g
 import processor as p
@@ -135,6 +139,67 @@ class SizeLimitTests(unittest.TestCase):
         response = FakeResponse(200, {"Content-Length": str(len(body))}, body)
         data = p.download("https://file-stal-1.dlfl.vn/a.pdf", resolver=PUBLIC, connection_factory=factory([response], []), limit=p.MAX_DOC)
         self.assertEqual(len(data), len(body))
+
+
+class StreamResponse:
+    """CDN giả sinh dữ liệu theo khối, không giữ cả tệp trong bộ nhớ."""
+    def __init__(self, total, headers=None, status=200):
+        self.status, self.headers, self.left = status, headers or {}, total
+        self.sha = hashlib.sha256()
+    getheader = FakeResponse.getheader
+    def read(self, size):
+        n = min(size, self.left)
+        self.left -= n
+        chunk = b"a" * n
+        self.sha.update(chunk)
+        return chunk
+
+
+class DownloadToTests(unittest.TestCase):
+    URL = "https://file-stal-1.dlfl.vn/a.bin"
+
+    def test_download_to_streams_without_buffering(self):
+        total = p.MAX_INGEST
+        response = StreamResponse(total, {"Content-Length": str(total)})
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.bin"
+            tracemalloc.start()
+            try:
+                size, digest = p.download_to(self.URL, dest, resolver=PUBLIC, connection_factory=factory([response], []))
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertLess(peak, 50 * 1024 * 1024)
+            self.assertEqual(size, 104857600)
+            self.assertEqual(digest, response.sha.hexdigest())
+            self.assertEqual(dest.stat().st_size, total)
+            self.assertFalse(dest.with_suffix(".part").exists())
+
+    def test_download_to_rejects_content_length_over_limit(self):
+        response = StreamResponse(10, {"Content-Length": "104857601"})
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.bin"
+            with self.assertRaises(p.FileError) as ctx:
+                p.download_to(self.URL, dest, resolver=PUBLIC, connection_factory=factory([response], []))
+            self.assertIn("vượt 100 MB", str(ctx.exception))
+            self.assertFalse(dest.exists() or dest.with_suffix(".part").exists())
+
+    def test_download_to_rejects_stream_over_limit_without_length(self):
+        response = StreamResponse(101 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.bin"
+            with self.assertRaises(p.FileError) as ctx:
+                p.download_to(self.URL, dest, resolver=PUBLIC, connection_factory=factory([response], []))
+            self.assertIn("vượt 100 MB", str(ctx.exception))
+            self.assertFalse(dest.exists() or dest.with_suffix(".part").exists())
+
+    def test_download_to_keeps_host_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(p.FileError) as ctx:
+                p.download_to("https://evil.example/a.bin", Path(tmp) / "a.bin", resolver=PUBLIC, connection_factory=factory([], []))
+            with self.assertRaises(p.FileError) as ref:
+                p.download("https://evil.example/a.bin", resolver=PUBLIC, connection_factory=factory([], []))
+            self.assertEqual(str(ctx.exception), str(ref.exception))
 
 
 class PdfPagesTests(unittest.TestCase):

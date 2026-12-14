@@ -1,5 +1,6 @@
 """Local-only bounded Zalo downloader and document processor. Never import into FINE."""
 import base64
+import hashlib
 import http.client
 import io
 import ipaddress
@@ -29,6 +30,8 @@ MAX_OCR_PAGES = 80
 MAX_DOC = 30 * 1024 * 1024  # v1.13.0: tài liệu chữ tới 30 MiB; ảnh, âm thanh, ZIP giữ 10 MiB
 MAX_REQUEST = 45_000_000  # base64 của 30 MiB kèm JSON
 DOWNLOAD_SECONDS = 90
+MAX_INGEST = 100 * 1024 * 1024  # tệp đính kèm tải thẳng xuống đĩa, không giữ trong bộ nhớ
+INGEST_DOWNLOAD_SECONDS = 300
 MAX_RATIO = 100
 TIMEOUT = 120
 MIME = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls": "application/vnd.ms-excel", "csv": "text/csv", "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt": "application/vnd.ms-powerpoint", "doc": "application/msword", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "zip": "application/zip"}
@@ -168,11 +171,44 @@ def url_error(value, error):
     return "Đường tải file không hợp lệ hoặc trỏ vào mạng nội bộ."
 
 def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection, sleep=time.sleep, limit=MAX_FILE):
-    deadline = time.monotonic() + DOWNLOAD_SECONDS
+    return _follow(value, resolver, connection_factory, sleep, limit, DOWNLOAD_SECONDS, None)
+
+def download_to(value, dest, limit=MAX_INGEST, resolver=socket.getaddrinfo, connection_factory=http.client.HTTPSConnection, sleep=time.sleep):
+    """Tải theo luồng xuống `dest` (ghi .part rồi đổi tên). Trả (số byte, sha256 hex)."""
+    dest = Path(dest)
+    part = dest.with_suffix(".part")
+    digest = hashlib.sha256()
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        raise FileError("Không tạo được tệp tạm để tải về.") from None
+    try:
+        with os.fdopen(fd, "wb") as out:
+            def sink(chunk):
+                digest.update(chunk)
+                out.write(chunk)
+            size = _follow(value, resolver, connection_factory, sleep, limit, INGEST_DOWNLOAD_SECONDS, sink)
+        os.replace(part, dest)
+        return size, digest.hexdigest()
+    except FileError:
+        _unlink(part)
+        raise
+    except Exception:
+        _unlink(part)
+        raise FileError("Không ghi được tệp tải về xuống đĩa.") from None
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+def _follow(value, resolver, connection_factory, sleep, limit, seconds, sink):
+    deadline = time.monotonic() + seconds
     hops = waits = 0
     while hops <= MAX_REDIRECTS:
-        result = _download_once(value, resolver, connection_factory, deadline, limit)
-        if isinstance(result, bytes):
+        result = _download_once(value, resolver, connection_factory, deadline, limit, sink, seconds)
+        if isinstance(result, (bytes, int)):
             return result
         if result is None:
             # 202 hoặc 200 rỗng: tệp chưa sẵn sàng trên máy chủ Zalo, hỏi lại sau một nhịp.
@@ -186,7 +222,8 @@ def download(value, resolver=socket.getaddrinfo, connection_factory=http.client.
         hops += 1
     raise FileError("Đường tải file chuyển hướng quá nhiều lần.")
 
-def _download_once(value, resolver, connection_factory, deadline, limit=MAX_FILE):
+def _download_once(value, resolver, connection_factory, deadline, limit=MAX_FILE, sink=None, seconds=DOWNLOAD_SECONDS):
+    label = f"{limit // (1024 * 1024)} {'MB' if sink else 'MiB'}"
     host, path, address = validate_url(value, resolver)
     conn = connection_factory(host, timeout=30, context=ssl.create_default_context())
     # TLS still verifies the original CDN hostname; the TCP socket uses the validated IP.
@@ -207,14 +244,14 @@ def _download_once(value, resolver, connection_factory, deadline, limit=MAX_FILE
             raise FileError("CDN không cho tải file hoặc URL đã hết hạn.")
         size = response.getheader("Content-Length")
         if size is not None and (not size.isdecimal() or int(size) > limit):
-            raise FileError(f"File vượt {limit // (1024 * 1024)} MiB hoặc có độ dài không hợp lệ.")
+            raise FileError(f"File vượt {label} hoặc có độ dài không hợp lệ.")
         if response.getheader("Content-Encoding", "identity") not in ("identity", ""):
             raise FileError("CDN trả dữ liệu nén HTTP không được hỗ trợ.")
         chunks, total = [], 0
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise FileError(f"Tải file quá thời gian {DOWNLOAD_SECONDS} giây.")
+                raise FileError(f"Tải file quá thời gian {seconds} giây.")
             if conn.sock:
                 conn.sock.settimeout(remaining)
             chunk = response.read(min(65536, limit + 1 - total))
@@ -222,13 +259,16 @@ def _download_once(value, resolver, connection_factory, deadline, limit=MAX_FILE
                 break
             total += len(chunk)
             if total > limit:
-                raise FileError(f"File vượt {limit // (1024 * 1024)} MiB.")
-            chunks.append(chunk)
+                raise FileError(f"File vượt {label}.")
+            if sink:
+                sink(chunk)
+            else:
+                chunks.append(chunk)
         if not total and response.status == 200:
             return None
         if not total or size is not None and total != int(size):
             raise FileError("File tải chưa đầy đủ hoặc rỗng.")
-        return b"".join(chunks)
+        return total if sink else b"".join(chunks)
     except FileError:
         raise
     except Exception:
@@ -697,6 +737,10 @@ def main():
             return
         name = request.get("fileName")
         name_ok(name)
+        if len(sys.argv) > 1 and sys.argv[1] == "download-to":
+            size, digest = download_to(request.get("url", ""), Path(request.get("dest", "")))
+            print(json.dumps({"ok": True, "size": size, "sha256": digest}))
+            return
         if len(sys.argv) > 1 and sys.argv[1] == "download":
             # Chưa biết loại chắc chắn trước khi tải: tệp không đuôi được tải tới 30 MiB rồi xét lại theo byte đầu.
             ext = ext_of(name)
