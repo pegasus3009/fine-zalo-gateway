@@ -15,6 +15,21 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.16.0: tệp lớn tới 100 MB, giữ bản gốc trên VPS
+
+- Chủ nick gửi một tệp (kể cả ZIP) kèm lệnh "lưu": gateway tải tệp theo luồng xuống volume `fine-originals`, container mới `zalo-ingest-worker` (không mạng ra ngoài, cổng 8092 chỉ trong mạng `files-internal`) giải nén, cất bản gốc theo SHA-256 và đọc chữ; gateway đẩy bản kê và chữ sang FINE.
+- Giới hạn mới: tệp đính kèm tối đa 100 MB; ZIP giải nén tối đa 300 MB và 500 tệp, ZIP lồng nhau chỉ giải 1 tầng, tỷ lệ nén tối đa 100; ZIP mã hóa và tệp chạy được bị từ chối; hạn tải 300 giây; mỗi yêu cầu gateway sang FINE dưới 8 MB (chữ chia phần 500.000 ký tự).
+- Nơi lưu bản gốc: volume Docker `fine-originals`, gắn tại `/originals` ở cả `zalo-gateway` và `zalo-ingest-worker`. Hạn mức mỗi chủ nick `ORIGINALS_QUOTA_PER_OWNER` (mặc định 5 GB); dưới `ORIGINALS_MIN_FREE` (mặc định 5 GB) đĩa trống thì không giữ thêm bản gốc.
+- **Volume `fine-originals` cần snapshot Hostinger định kỳ.** Đây là nơi duy nhất giữ bản gốc; mất volume là mất bản gốc (chữ đã vào Kho FINE vẫn còn).
+- Link tải bản gốc `/o/<token>`: ký HMAC, hạn 10 phút, dùng một lần, gắn với `sha256` và chủ sở hữu.
+- Quyền thư mục: gateway chạy user `node` (uid 1000), không root và không cần capability nào. Worker chạy cùng uid 1000 (đặt umask 077, tệp 0600) nên hai bên đọc ghi được tệp của nhau; service `fine-originals-init` chỉnh quyền volume một lần.
+- Biến môi trường:
+  - `ORIGINALS_SECRET` (bắt buộc, ít nhất 32 ký tự ngẫu nhiên; dùng chung cho gateway và worker để tạo khoá chủ sở hữu và ký link). Thiếu thì compose không chạy.
+  - `ORIGINALS_QUOTA_PER_OWNER=5368709120`, `ORIGINALS_MIN_FREE=5368709120` (tùy chọn).
+  - `FINE_INGEST_URL` (tùy chọn; để trống thì suy ra từ `FINE_WEBHOOK_URL`).
+  - Đặt trong phần biến môi trường của Docker Manager cùng `DOMAIN` và `GATEWAY_SECRET`, hoặc theo mẫu `.env.example`.
+- Chạy kiểm thử: `node --test test/*.test.mjs` (dạng thư mục `node --test test/` lỗi trên Node 22) và `cd fine-zalo-files && python3 -m unittest`.
+
 ## v1.15.1: nhận thêm máy chủ tệp của Zalo
 
 - Bộ đọc tệp nhận thêm các máy chủ tệp đánh số khác của Zalo trên đúng ba tên miền `dlfl.vn`, `flchat.vn`, `dlmd.me` (ví dụ `do37.dlfl.vn`, `fg40.dlfl.vn`, `video-stal-44.dlmd.me`), không chỉ `file-stal-N`. Vì: từ 06/12 đến 12/12 có 8 tệp bị từ chối với lỗi "Máy chủ tệp lạ" ở các máy chủ này.
