@@ -15,9 +15,10 @@ jobs:
       - run: npm ci
       - run: node --test test/*.test.mjs
   worker-image:
+    timeout-minutes: 30
     # Worker tests inside the production image (Debian bookworm libraries: libarchive, poppler, tesseract, LibreOffice).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f fine-zalo-files/Dockerfile -t fine-zalo-files:test .
-      - run: docker run --rm -v "$PWD/fine-zalo-files:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 fine-zalo-files:test python3 -m unittest -v
+      - run: docker run --rm -v "$PWD/fine-zalo-files:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 fine-zalo-files:test timeout -s ABRT 900 python3 -u -X faulthandler -m unittest -v
