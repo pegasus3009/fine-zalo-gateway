@@ -1,4 +1,5 @@
 import { installNativeJobs } from "../fine-zalo-files/gateway-jobs.mjs";
+import { createIngest, signBody as hmacBody, fineIngestUrl } from "./ingest.mjs";
 // FINE Zalo Gateway — chạy javis-zalo (MCP Zalo cá nhân) trên VPS, điều khiển hoàn toàn qua HTTP
 // để FINE AI hiện QR, thêm/xoá tài khoản, đổi quyền ngay trên giao diện. Không cần gõ lệnh.
 //
@@ -382,9 +383,7 @@ async function mcpHandle(c, message) {
 // Gửi hỏng thì giữ nguyên cursor, lần sau gửi lại (FINE phải chống trùng theo msgId).
 const pushState = new Map(); // id -> {since, busy, seen:Set, lastPushAt, lastPushError}
 
-function signBody(body, ts) {
-    return "sha256=" + crypto.createHmac("sha256", WEBHOOK_SECRET).update(`${ts}.${body}`).digest("hex");
-}
+const signBody = (body, ts) => hmacBody(body, ts, WEBHOOK_SECRET);
 async function postWebhook(payload) {
     const body = JSON.stringify(payload);
     const ts = String(Math.floor(Date.now() / 1000));
@@ -549,6 +548,15 @@ function connFor(req) {
 
 // FINE native file-job adapter
 installNativeJobs(api, { connFor, ownerOf, wrap, stateDir: path.join(DATA, "file-journal") });
+
+// Tệp lớn (tới 100 MB): tải xuống volume bản gốc, worker ingest xử lý, gateway đẩy kết quả sang FINE và phục vụ link /o/<token>.
+const ingestHub = createIngest({
+    root: process.env.ORIGINALS_ROOT || "/originals", data: DATA,
+    workerUrl: process.env.INGEST_WORKER_URL || "http://zalo-ingest-worker:8092",
+    secret: process.env.ORIGINALS_SECRET || "", fineUrl: fineIngestUrl(), webhookSecret: WEBHOOK_SECRET, domain: process.env.DOMAIN || "",
+});
+ingestHub.installApi(api, { connFor, wrap });
+setInterval(() => { void ingestHub.pump(); }, 3000).unref();
 
 api.post("/logins", (req, res) => {
     const s = startLogin({ label: req.body?.label, owner: ownerOf(req), permission: req.body?.permission });
@@ -718,6 +726,7 @@ api.post("/connections/:id/call", wrap(async (req, res) => {
     res.json(out);
 }));
 app.use("/api", api);
+ingestHub.installPublic(app, { wrap }); // /o/:token: công khai, token ký là xác thực
 
 // --- Bộ chạy nhiệm vụ sản phẩm (ảnh/slide/tài liệu) cho FINE: POST /tasks, Bearer GATEWAY_SECRET ---
 let taskConsumer = null, taskError = null;

@@ -1,5 +1,5 @@
 # FINE Zalo Gateway + bộ xử lý file. Ảnh do GitHub Actions build sẵn: Redeploy là kéo bản mới nhất.
-# Biến môi trường: DOMAIN, GATEWAY_SECRET, FINE_WEBHOOK_URL, FINE_WEBHOOK_SECRET (tuỳ chọn FINE_OWNER_UUID).
+# Biến môi trường: DOMAIN, GATEWAY_SECRET, FINE_WEBHOOK_URL, FINE_WEBHOOK_SECRET (tuỳ chọn FINE_OWNER_UUID), ORIGINALS_SECRET (bắt buộc, ≥ 32 ký tự; bản gốc tệp lớn).
 services:
   zalo-gateway:
     image: ghcr.io/pegasus3009/fine-zalo-gateway:latest
@@ -17,8 +17,16 @@ services:
       FINE_WEBHOOK_SECRET: ${FINE_WEBHOOK_SECRET:-}
       FINE_OWNER_UUID: ${FINE_OWNER_UUID:-}
       PUSH_INTERVAL_MS: ${PUSH_INTERVAL_MS:-1000}
+      # Bản gốc tệp lớn (v1.16.0): cùng ORIGINALS_SECRET với zalo-ingest-worker (ký link tải, khoá chủ sở hữu).
+      ORIGINALS_ROOT: /originals
+      ORIGINALS_SECRET: ${ORIGINALS_SECRET:?Cần đặt ORIGINALS_SECRET (ít nhất 32 ký tự)}
+      ORIGINALS_QUOTA_PER_OWNER: ${ORIGINALS_QUOTA_PER_OWNER:-5368709120}
+      ORIGINALS_MIN_FREE: ${ORIGINALS_MIN_FREE:-5368709120}
+      INGEST_WORKER_URL: http://zalo-ingest-worker:8092
+      FINE_INGEST_URL: ${FINE_INGEST_URL:-}
     volumes:
       - zalo-data:/data
+      - fine-originals:/originals
     expose:
       - "8080"
     networks:
@@ -28,6 +36,7 @@ services:
       - egress6
     depends_on:
       - zalo-file-processor
+      - zalo-ingest-worker
 
   # Volume zalo-file-jobs có thể đã được tạo bởi ảnh cũ (chủ sở hữu root). Bước này chỉnh quyền 1 lần
   # rồi thoát; không mạng, không đụng zalo-data.
@@ -70,6 +79,59 @@ services:
     networks:
       - files-internal
 
+  # Volume fine-originals do gateway (uid 1000, user node) và worker ghi chung. Worker chạy CÙNG uid 1000
+  # để đọc/ghi được tệp của nhau dù worker đặt umask 077 (tệp 0600, thư mục 0700). Không cần cap nào:
+  # không dựa vào CAP_DAC_OVERRIDE hay CHOWN ở gateway (gateway chạy non-root, không root).
+  fine-originals-init:
+    image: ghcr.io/pegasus3009/fine-zalo-files:latest
+    pull_policy: always
+    user: "0:0"
+    entrypoint: ["sh", "-c", "chown 1000:1000 /originals && chmod 700 /originals"]
+    volumes:
+      - fine-originals:/originals
+    network_mode: none
+    restart: "no"
+
+  # Giải nén, cất bản gốc theo SHA-256, đọc chữ. Không mạng ra ngoài; cổng 8092 chỉ trên files-internal.
+  # init: true (tini làm PID 1) dọn tiến trình cháu (soffice/tesseract) còn sót sau killpg, không vượt pids_limit.
+  # Container khởi động lại thì tác vụ đang "running" giữ nguyên trạng thái để gateway gọi lại start và chạy tiếp.
+  # API (trừ /health) cần tiêu đề x-worker-auth suy ra từ ORIGINALS_SECRET.
+  zalo-ingest-worker:
+    image: ghcr.io/pegasus3009/fine-zalo-files:latest
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    depends_on:
+      fine-originals-init:
+        condition: service_completed_successfully
+    entrypoint: ["python3", "/app/ingest_service.py"]
+    environment:
+      ORIGINALS_ROOT: /originals
+      ORIGINALS_SECRET: ${ORIGINALS_SECRET:?Cần đặt ORIGINALS_SECRET (ít nhất 32 ký tự)}
+      ORIGINALS_QUOTA_PER_OWNER: ${ORIGINALS_QUOTA_PER_OWNER:-5368709120}
+      ORIGINALS_MIN_FREE: ${ORIGINALS_MIN_FREE:-5368709120}
+    volumes:
+      - fine-originals:/originals
+    expose:
+      - "8092"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8092/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    networks:
+      - files-internal
+
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -83,6 +145,7 @@ services:
       - caddy-data:/data
 
 volumes:
+  fine-originals:
   zalo-file-jobs:
   zalo-data:
   caddy-data:
