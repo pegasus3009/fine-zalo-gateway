@@ -29,7 +29,10 @@ def make_zip(entries):
 
 
 def make_pdf(text):
-    from reportlab.pdfgen import canvas
+    try:
+        from reportlab.pdfgen import canvas
+    except ImportError:  # the production image has no reportlab (test-only dependency)
+        raise unittest.SkipTest("Cần reportlab để tạo PDF thử.")
     out = io.BytesIO()
     pdf = canvas.Canvas(out)
     pdf.drawString(72, 700, text)
