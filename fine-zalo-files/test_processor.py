@@ -253,7 +253,7 @@ def xlsx(sheets, shared=()):
     if shared:
         entries.append(("xl/sharedStrings.xml", f"<sst {ns}>" + "".join(f"<si><t>{t}</t></si>" for t in shared) + "</sst>"))
     for i, (_, _, rows) in enumerate(sheets, 1):
-        body = "".join("<row>" + "".join(f'<c r="{ref}"{f" t=\"{t}\"" if t else ""}><v>{v}</v></c>' for ref, t, v in row) + "</row>" for row in rows)
+        body = "".join("<row>" + "".join(f'<c r="{ref}"' + (f' t="{t}"' if t else "") + f'><v>{v}</v></c>' for ref, t, v in row) + "</row>" for row in rows)
         entries.append((f"xl/worksheets/sheet{i}.xml", f"<worksheet {ns}><sheetData>{body}</sheetData></worksheet>"))
     return archive(entries)
 
