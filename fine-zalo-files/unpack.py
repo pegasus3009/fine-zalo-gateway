@@ -12,6 +12,7 @@ import ctypes.util
 import hashlib
 import os
 import stat
+import sys
 import unicodedata
 import zipfile
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from processor import BLOCKED, MEDIA, MIME, FileError, ext_of, name_ok
 CHUNK = 1024 * 1024
 BAD_ARCHIVE = "Không giải nén được tệp nén này; nếu tệp có mật khẩu, anh/chị gửi bản không mật khẩu giúp em."
 ENCRYPTED_ARCHIVE = "Tệp nén có mật khẩu, anh/chị gửi bản không mật khẩu giúp em."
+NO_LIBARCHIVE = "Máy chủ chưa hỗ trợ giải nén loại tệp này."
 BAD_ZIP = "ZIP không hợp lệ hoặc dữ liệu bị hỏng."
 ARCHIVE_MIME = {"zip": "application/zip", "rar": "application/vnd.rar", "7z": "application/x-7z-compressed",
                 "tar": "application/x-tar", "tgz": "application/gzip"}
@@ -197,8 +199,67 @@ def _sniff(head):
     return None
 
 
-ARCHIVE_EOF, ARCHIVE_WARN = 1, -20
+ARCHIVE_EOF, ARCHIVE_OK, ARCHIVE_WARN = 1, 0, -20
 _LIB = None
+RAR5_SIGNATURE = b"Rar!\x1a\x07\x01\x00"
+
+
+def _vint(buf, pos):
+    """Số nguyên RAR5 (7 bit mỗi byte, bit cao = còn tiếp), tối đa 10 byte. Trả (giá trị, vị trí sau)."""
+    value = 0
+    for shift in range(0, 70, 7):
+        if pos >= len(buf):
+            raise ValueError("vint")
+        byte = buf[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, pos
+    raise ValueError("vint")
+
+
+def _rar5_encrypted(path):
+    """True nếu tiêu đề RAR5 cho thấy mật khẩu: khối mã hóa tiêu đề (loại 4, -hp) hoặc bản ghi phụ loại 0x01
+    trong tiêu đề tệp/dịch vụ (-p, mặc định của WinRAR). libarchive 3.6/3.7 bỏ qua bản ghi này nên không báo
+    mã hóa. Chỉ đọc tiêu đề, nhảy qua dữ liệu. Tiêu đề hỏng: False, để libarchive tự báo lỗi."""
+    try:
+        with open(path, "rb") as handle:
+            if handle.read(8) != RAR5_SIGNATURE:
+                return False
+            while True:
+                head = handle.read(7)  # CRC32 (4 byte) + cỡ tiêu đề (vint, tối đa 3 byte)
+                if len(head) < 5:
+                    return False
+                size, pos = _vint(head, 4)
+                if size <= 0 or size > 2 * 1024 * 1024 or pos > 7:
+                    return False
+                handle.seek(pos - len(head), os.SEEK_CUR)
+                data = handle.read(size)
+                if len(data) < size:
+                    return False
+                htype, at = _vint(data, 0)
+                flags, at = _vint(data, at)
+                extra = data_size = 0
+                if flags & 0x01:
+                    extra, at = _vint(data, at)
+                if flags & 0x02:
+                    data_size, at = _vint(data, at)
+                if htype == 4:
+                    return True  # mã hóa cả tiêu đề
+                if htype == 5:
+                    return False  # hết gói
+                if htype in (2, 3) and 0 < extra <= size:
+                    area, at = data[size - extra:], 0
+                    while at < len(area):
+                        record, body = _vint(area, at)
+                        if record == 0:
+                            break
+                        if _vint(area, body)[0] == 0x01:
+                            return True
+                        at = body + record
+                handle.seek(data_size, os.SEEK_CUR)
+    except (OSError, ValueError):
+        return False
 
 
 class _Lib:
@@ -238,8 +299,10 @@ def _lib():
     if _LIB is None:
         try:
             _LIB = _Lib()
-        except (OSError, AttributeError):
-            raise FileError(BAD_ARCHIVE) from None
+        except (OSError, AttributeError) as error:
+            # Lỗi cài đặt máy chủ, không phải tệp hỏng hay có mật khẩu: ghi rõ cho người vận hành.
+            print(f"[unpack] không nạp được libarchive13 (cần cho RAR/7z/TAR): {error}", file=sys.stderr, flush=True)
+            raise FileError(NO_LIBARCHIVE) from None
     return _LIB
 
 
@@ -248,30 +311,40 @@ class _Reader:
 
     def __init__(self, source, plan):
         self.lib = lib = _lib()
-        self.archive = lib.read_new()
-        self.entry = lib.entry_new()
-        if not self.archive or not self.entry:
+        self.archive = self.entry = None
+        try:
+            self.archive = lib.read_new()
+            self.entry = lib.entry_new()
+            if not self.archive or not self.entry:
+                raise FileError(BAD_ARCHIVE)
+            fmt, flt = plan
+            self._check(lib.filters[flt](self.archive))
+            self._check(lib.formats[fmt](self.archive))
+            self._check(lib.open(self.archive, os.fsencode(str(source)), 65536))
+        except BaseException:
             self.close()
-            raise FileError(BAD_ARCHIVE)
-        fmt, flt = plan
-        self._check(lib.filters[flt](self.archive))
-        self._check(lib.formats[fmt](self.archive))
-        self._check(lib.open(self.archive, os.fsencode(str(source)), 65536))
+            raise
+
+    def _fail(self):
+        message = (self.lib.error_string(self.archive) or b"").decode("utf-8", "replace").lower()
+        if "encrypt" in message or "passphrase" in message or "password" in message:
+            raise FileError(ENCRYPTED_ARCHIVE)
+        raise FileError(BAD_ARCHIVE)
 
     def _check(self, code):
         if code < ARCHIVE_WARN:
-            message = (self.lib.error_string(self.archive) or b"").decode("utf-8", "replace").lower()
-            if "encrypt" in message or "passphrase" in message or "password" in message:
-                raise FileError(ENCRYPTED_ARCHIVE)
-            raise FileError(BAD_ARCHIVE)
+            self._fail()
         return code
 
     def entries(self):
         """Lặp (name, size hoặc None, loại) cho từng mục; loại: "dir", "file" hoặc "unsafe"."""
         lib = self.lib
         while True:
-            if self._check(lib.next_header(self.archive, self.entry)) == ARCHIVE_EOF:
+            code = lib.next_header(self.archive, self.entry)
+            if code == ARCHIVE_EOF:
                 return
+            if code not in (ARCHIVE_OK, ARCHIVE_WARN):  # cả ARCHIVE_RETRY: không đoán, coi là hỏng
+                self._fail()
             if lib.is_encrypted(self.entry) > 0:
                 raise FileError(ENCRYPTED_ARCHIVE)
             raw = lib.pathname_utf8(self.entry)
@@ -292,6 +365,8 @@ class _Reader:
             else:
                 kind = "dir" if ftype == stat.S_IFDIR else "file"
             size = lib.size(self.entry) if lib.size_is_set(self.entry) else None
+            if size is not None and size < 0:
+                raise FileError(BAD_ARCHIVE)
             yield name, size, kind
 
     def blocks(self):
@@ -299,11 +374,10 @@ class _Reader:
         while True:
             n = self.lib.read_data(self.archive, buf, CHUNK)
             if n < 0:
-                self._check(n)
-                raise FileError(BAD_ARCHIVE)  # ARCHIVE_WARN khi đọc dữ liệu: coi là hỏng
+                self._fail()  # kể cả ARCHIVE_WARN khi đọc dữ liệu: coi là hỏng
             if n == 0:
                 return
-            yield buf.raw[:n]
+            yield ctypes.string_at(buf, n)
 
     def close(self):
         if getattr(self, "entry", None):
@@ -342,7 +416,18 @@ def _extract_stream(reader, size, state, limit, used, target=None, count_total=T
 def _walk_libarchive(source, plan, prefix, depth, state, nested_depth, members):
     """Như _walk_zip: lượt 1 chỉ đọc tiêu đề và kiểm tra cả gói, lượt 2 mới ghi tệp ra đĩa."""
     label = "Tệp nén"
+    if plan[0] == "rar5" and _rar5_encrypted(source):
+        raise FileError(ENCRYPTED_ARCHIVE)
     limit = max(1, Path(source).stat().st_size) * state.max_ratio  # RAR/7z không có cỡ nén từng tệp: tính cả gói
+    declared = 0
+
+    def bound():
+        # Kiểm tra trước khi sang tiêu đề kế: next_header bỏ qua dữ liệu bằng cách giải nén (gói đặc, tar.gz).
+        if declared > limit:
+            raise FileError(f"Tệp nén vượt tỷ lệ nén tối đa {state.max_ratio} lần.")
+        if declared + state.total > state.max_total:
+            raise FileError(f"Tệp nén vượt dung lượng giải nén tối đa {state.max_total // 1048576} MB.")
+
     reader = _Reader(source, plan)
     try:
         seen, listing, count = set(), [], 0
@@ -357,17 +442,19 @@ def _walk_libarchive(source, plan, prefix, depth, state, nested_depth, members):
             count += kind == "file"
             if state.files + count > state.max_files:
                 break  # không đọc tiếp tiêu đề của gói quá nhiều tệp
+            if size is not None:
+                declared += size
+                bound()
+            elif kind == "file":
+                for block in reader.blocks():  # không khai báo cỡ: đếm khi đọc bỏ, dừng ngay khi vượt
+                    declared += len(block)
+                    bound()
     finally:
         reader.close()
     files = [item for item in listing if item[2] == "file"]
     if state.files + len(files) > state.max_files:
         raise FileError(f"Tệp nén có hơn {state.max_files} tệp, vượt giới hạn {state.max_files} tệp; anh/chị chia thành nhiều tệp nén nhỏ hơn giúp em.")
     state.files += len(files)
-    declared = sum(size or 0 for _, size, _ in files)
-    if declared > limit:
-        raise FileError(f"Tệp nén vượt tỷ lệ nén tối đa {state.max_ratio} lần.")
-    if declared + state.total > state.max_total:
-        raise FileError(f"Tệp nén vượt dung lượng giải nén tối đa {state.max_total // 1048576} MB.")
 
     used = [0]
     reader = _Reader(source, plan)

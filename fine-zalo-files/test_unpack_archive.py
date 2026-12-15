@@ -183,9 +183,20 @@ class UnpackArchiveTest(unittest.TestCase):
         for name in ("7z-pass.7z", "7z-hpass.7z", "rar5-hpass.rar", "libarchive-rar4-encrypted.rar"):
             with self.subTest(name=name):
                 self.assert_rejected(lambda: self.run_fixture(name), ENCRYPTED_ARCHIVE)
-        # RAR5 chỉ mã hóa dữ liệu: libarchive 3.6/3.7 không báo cờ mã hóa, lỗi lúc đọc dữ liệu -> lời báo chung có nhắc mật khẩu.
-        message = self.assert_rejected(lambda: self.run_fixture("rar5-pass.rar"))
-        self.assertIn("mật khẩu", message)
+        # RAR5 chỉ mã hóa dữ liệu (-p, mặc định của WinRAR): libarchive không báo cờ mã hóa, unpack.py tự đọc tiêu đề RAR5.
+        # -m0 với cỡ bội số 16 từng "giải" ra bản mã AES như tệp thường; cỡ lẻ từng báo nhầm "vượt dung lượng".
+        for name in ("rar5-pass.rar", "rar5-pass-m0-16.rar", "rar5-pass-m0-odd.rar", "rar5-pass-m3.rar"):
+            with self.subTest(name=name):
+                self.assertEqual(self.assert_rejected(lambda: self.run_fixture(name)), ENCRYPTED_ARCHIVE)
+        # Gói RAR5 có mật khẩu lồng trong ZIP cũng bị chặn.
+        self.assert_rejected(lambda: self.run_blob(make_zip([("con.rar", (FIX / "rar5-pass-m0-16.rar").read_bytes())]), "zip"), ENCRYPTED_ARCHIVE)
+
+    def test_rar5_header_walk_does_not_flag_plain_archives(self):
+        import unpack
+        for name in ("rar5.rar", "rar5-nested.rar", "rar5-link.rar", "rar5-zeros.rar", "rar5-solid-bomb.rar"):
+            self.assertFalse(unpack._rar5_encrypted(FIX / name), name)
+        for name in ("rar5-pass.rar", "rar5-pass-m0-16.rar", "rar5-pass-m0-odd.rar", "rar5-pass-m3.rar", "rar5-hpass.rar"):
+            self.assertTrue(unpack._rar5_encrypted(FIX / name), name)
 
     def test_ratio_over_100_rejected(self):
         for name in ("rar5-zeros.rar", "7z-zeros.7z", "libarchive-rar4-ratio.rar"):
@@ -203,6 +214,56 @@ class UnpackArchiveTest(unittest.TestCase):
             members = self.run_fixture("7z.7z")
             self.assertEqual(sorted(m.path for m in members), sorted(["a.txt", "thu/Kế hoạch.txt", "con.zip/b.txt"]))
             self.assertTrue(all(m.error is None and m.size for m in members))
+
+    def test_solid_bomb_rejected_before_decompressing(self):
+        # 87 KB RAR5 đặc (-s) chứa 2 tệp 0 x 1 GB: lượt 1 phải dừng ở tiêu đề đầu, không giải nén để bỏ qua dữ liệu.
+        import time
+        start = time.monotonic()
+        self.assert_rejected(lambda: self.run_fixture("rar5-solid-bomb.rar"), "tỷ lệ nén tối đa 100 lần")
+        self.assert_rejected(lambda: self.run_fixture("rar5-solid-bomb.rar", max_ratio=10 ** 9), "dung lượng giải nén tối đa")
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_pass_one_bounds_entries_without_declared_size(self):
+        # Không có cỡ khai báo: lượt 1 tự đếm khi đọc bỏ, dừng ngay khi vượt giới hạn.
+        import time
+        import unpack
+        lib = unpack._lib()
+        start = time.monotonic()
+        with mock.patch.object(lib, "size_is_set", lambda entry: 0):
+            self.assert_rejected(lambda: self.run_fixture("rar5-solid-bomb.rar"), "tỷ lệ nén tối đa 100 lần")
+        self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_negative_declared_size_rejected(self):
+        import unpack
+        lib = unpack._lib()
+        with mock.patch.object(lib, "size", lambda entry: -5):
+            self.assert_rejected(lambda: self.run_fixture("7z.7z"), BAD_ARCHIVE)
+
+    def test_unexpected_next_header_code_is_bad_archive(self):
+        import unpack
+        lib = unpack._lib()
+        with mock.patch.object(lib, "next_header", lambda archive, entry: -10):  # ARCHIVE_RETRY
+            self.assert_rejected(lambda: self.run_fixture("7z.7z"), BAD_ARCHIVE)
+
+    def test_missing_libarchive_is_reported_as_server_problem(self):
+        import unpack
+        with mock.patch.object(unpack, "_LIB", None), mock.patch.object(unpack, "_Lib", side_effect=OSError("no lib")), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            message = self.assert_rejected(lambda: self.run_fixture("7z.7z"))
+        self.assertEqual(message, unpack.NO_LIBARCHIVE)
+        self.assertIn("libarchive", err.getvalue())
+        self.assertEqual(len(self.run_fixture("7z.7z")), 3)  # thư viện thật vẫn dùng được sau đó
+
+    def test_reader_frees_handles_when_open_fails(self):
+        import unpack
+        lib = unpack._lib()
+        freed = []
+        real_free, real_entry_free = lib.read_free, lib.entry_free
+        with mock.patch.object(lib, "read_free", lambda a: freed.append("archive") or real_free(a)), \
+                mock.patch.object(lib, "entry_free", lambda e: freed.append("entry") or real_entry_free(e)):
+            with self.assertRaises(FileError):
+                unpack._Reader(self.root / "khong-co.rar", ("rar5", "none"))
+        self.assertEqual(sorted(freed), ["archive", "entry"])
 
     def test_over_total_size_and_file_count_rejected(self):
         self.assert_rejected(lambda: self.run_blob(make_tar([("a.txt", "a" * 300), ("b.txt", "b" * 300)]), "tar", max_total=500),
