@@ -275,6 +275,75 @@ class IngestTest(unittest.TestCase):
         self.assertTrue(state["source"]["stored"])
         self.assertEqual(self.store.refs(OWNER, sha(data)), 1)
 
+    def keep_job(self, data, file_name, unzip):
+        job = self.make_job(data, file_name)
+        request = self.read(job, "request.json")
+        request["unzip"] = unzip
+        (job / "request.json").write_text(json.dumps(request), encoding="utf-8")
+        return job
+
+    def test_rar_job_unpacks_members_like_zip(self):
+        from test_unpack_archive import make_rar4
+        data = make_rar4([("a.txt", "Xin chào a"), ("thu/b.txt", "Nội dung b"), ("chay.exe", "MZ")])
+        job = self.make_job(data, "TBKL +BB HOP.rar")
+        ingest.run_job(self.root, KEY, self.store)
+        state = self.read(job, "state.json")
+        self.assertEqual((state["state"], state["total"], state["done"]), ("done", 3, 3))
+        rows = self.read(job, "manifest.json")
+        self.assertEqual([r["path"] for r in rows], ["a.txt", "thu/b.txt", "chay.exe"])
+        self.assertEqual([r["textState"] for r in rows], ["ok", "ok", "error"])
+        self.assertEqual((job / "text" / f"{rows[1]['fileId']}.1.txt").read_text(encoding="utf-8"), "Nội dung b")
+        self.assertEqual(state["source"], {"sha256": sha(data), "stored": True, "storeNote": None})
+        self.assertEqual(self.store.refs(OWNER, sha(data)), 1)
+        self.assertEqual(self.store.usage(OWNER)["files"], 3)  # 2 tệp con + bản gốc RAR
+
+    def test_7z_and_tar_gz_jobs_unpack(self):
+        import tarfile
+        from test_unpack_archive import FIX, make_tar
+        for key, name, data in (("d" * 64, "goi.7z", (FIX / "7z.7z").read_bytes()),
+                                ("e" * 64, "goi.tar.gz", make_tar([("a.txt", "một"), ("b/c.txt", "hai")], gz=True))):
+            with self.subTest(name=name):
+                job = self.make_job(data, name, key)
+                ingest.run_job(self.root, key, self.store)
+                state = self.read(job, "state.json")
+                self.assertEqual(state["state"], "done", state.get("error"))
+                self.assertGreaterEqual(state["total"], 2)
+                self.assertTrue(state["source"]["stored"])
+
+    def test_corrupt_rar_fails_job_with_clear_error(self):
+        job = self.make_job(b"Rar!\x1a\x07\x01\x00" + bytes(range(256)), "hong.rar")
+        ingest.run_job(self.root, KEY, self.store)
+        state = self.read(job, "state.json")
+        self.assertEqual(state["state"], "failed")
+        self.assertTrue(state["error"].startswith("Không giải nén được tệp nén này"))
+        self.assertEqual(self.store.usage(OWNER)["files"], 0)
+
+    def test_classified_member_in_rar_fails_job(self):
+        from test_unpack_archive import make_rar4
+        job = self.make_job(make_rar4([("a.txt", "bình thường"), ("z.txt", "MẬT\nNội dung kín")]), "goi.rar")
+        ingest.run_job(self.root, KEY, self.store)
+        self.assertEqual(self.read(job, "state.json")["error"], ingest.CLASSIFIED_ERROR)
+        self.assertEqual(self.store.usage(OWNER)["files"], 0)
+
+    def test_unzip_false_keeps_rar_as_one_original(self):
+        from test_unpack_archive import make_rar4
+        data = make_rar4([("a.txt", "Xin chào a"), ("b.txt", "Nội dung b")])
+        job = self.keep_job(data, "goi.rar", False)
+        ingest.run_job(self.root, KEY, self.store)
+        rows = self.read(job, "manifest.json")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["name"], rows[0]["sha256"], rows[0]["mime"]), ("goi.rar", sha(data), "application/vnd.rar"))
+        self.assertEqual((rows[0]["textState"], rows[0]["parts"], rows[0]["error"], rows[0]["stored"]), ("empty", 0, None, True))
+        self.assertEqual(self.store.usage(OWNER)["files"], 1)
+        self.assertEqual(self.read(job, "state.json")["state"], "done")
+
+    def test_unzip_false_still_blocks_classified_rar(self):
+        from test_unpack_archive import make_rar4
+        job = self.keep_job(make_rar4([("z.txt", "MẬT\nNội dung kín")]), "goi.rar", False)
+        ingest.run_job(self.root, KEY, self.store)
+        self.assertEqual(self.read(job, "state.json")["state"], "failed")
+        self.assertEqual(self.store.usage(OWNER)["files"], 0)
+
     def test_extract_path_rejects_huge_text_without_reading_it(self):
         import tracemalloc
         import processor

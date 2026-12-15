@@ -15,6 +15,13 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.16.1: giải nén RAR, 7z, TAR như ZIP
+
+- Lệnh "lưu"/"lưu và giải nén" với tệp `.rar` (RAR4, RAR5), `.7z`, `.tar`, `.tar.gz`/`.tgz` được giải thành từng tệp con như ZIP. Vì: thử thật ngày 14/12 với tệp RAR 96 MB chỉ cất bản gốc rồi báo "Đã lưu 0 tệp".
+- Cùng quy tắc an toàn với ZIP: chặn đường dẫn `..`/tuyệt đối, liên kết, thiết bị; tệp có mật khẩu bị từ chối; tối đa 300 MB giải nén, 500 tệp, tỷ lệ nén 100 lần (RAR/7z tính trên cả gói); gói lồng nhau (zip/rar/7z/tar trong gói) chỉ giải 1 tầng; tệp con lỗi chỉ làm hỏng dòng của nó; dấu MẬT vẫn chặn cả gói; "không giải nén" cất nguyên gói như một bản gốc.
+- Gói hỏng hoặc định dạng lạ: "Không giải nén được tệp nén này; nếu tệp có mật khẩu, anh/chị gửi bản không mật khẩu giúp em."
+- Ảnh `fine-zalo-files` cài thêm `libarchive13`; chỉ bật đúng định dạng RAR/RAR5/7z/TAR nhận ra theo byte đầu (không bật mọi định dạng của libarchive).
+
 ## v1.16.0: tệp lớn tới 100 MB, giữ bản gốc trên VPS
 
 - Chủ nick gửi một tệp (kể cả ZIP) kèm lệnh "lưu": gateway tải tệp theo luồng xuống volume `fine-originals`, container mới `zalo-ingest-worker` (không mạng ra ngoài, cổng 8092 chỉ trong mạng `files-internal`) giải nén, cất bản gốc theo SHA-256 và đọc chữ; gateway đẩy bản kê và chữ sang FINE.

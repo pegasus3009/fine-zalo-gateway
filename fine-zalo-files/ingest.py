@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 import processor
 from originals import Originals
 from processor import FileError, MEDIA, MIME, ext_of
-from unpack import unpack_zip
+from unpack import ARCHIVE_MIME, archive_kind, unpack_archive
 
 PART_CHARS = 500000
 MEMBER_SECONDS = 110
@@ -48,6 +48,9 @@ def sha256_file(path):
 
 
 def mime_of(name):
+    kind = archive_kind(name)
+    if kind:
+        return ARCHIVE_MIME[kind]
     ext = ext_of(name)
     if ext in MIME:
         return MIME[ext]
@@ -133,9 +136,11 @@ def run_job(root, job_key, originals):
     work = job / "work"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
-    # "không giải nén" (request unzip false): ZIP được cất nguyên như một tệp, chỉ dò dấu MẬT, không lấy chữ.
-    keep_zip = ext_of(request["fileName"]) == "zip" and request.get("unzip", True) is False
-    is_zip = ext_of(request["fileName"]) == "zip" and not keep_zip
+    # Gói (ZIP, RAR, 7z, TAR, TAR.GZ) được giải thành các tệp con.
+    # "không giải nén" (request unzip false): gói được cất nguyên như một tệp, chỉ dò dấu MẬT, không lấy chữ.
+    kind = archive_kind(request["fileName"])
+    keep_zip = bool(kind) and request.get("unzip", True) is False
+    is_zip = bool(kind) and not keep_zip
 
     def save_state(**changes):
         state.update(changes)
@@ -169,10 +174,10 @@ def run_job(root, job_key, originals):
         return result
 
     def scan_kept_zip():
-        """ZIP giữ nguyên vẫn bị chặn nếu tệp con có dấu MẬT: đọc từng tệp con rồi bỏ chữ.
-        ZIP không mở được (vượt giới hạn, hỏng) thì như tệp không đọc được: vẫn cất bản gốc."""
+        """Gói giữ nguyên vẫn bị chặn nếu tệp con có dấu MẬT: đọc từng tệp con rồi bỏ chữ.
+        Gói không mở được (vượt giới hạn, hỏng, có mật khẩu) thì như tệp không đọc được: vẫn cất bản gốc."""
         try:
-            members = unpack_zip(source_path, work / "scan")
+            members = unpack_archive(source_path, work / "scan", kind)
         except FileError:
             return
         try:
@@ -225,7 +230,7 @@ def run_job(root, job_key, originals):
         members = []
         if is_zip:
             if source_path.exists():
-                members = unpack_zip(source_path, work / "members")
+                members = unpack_archive(source_path, work / "members", kind)
                 total = len(members)
             else:
                 total = state.get("total", len(manifest))
@@ -240,7 +245,7 @@ def run_job(root, job_key, originals):
                 finish_row(row_for(index, member.path, member.file, member.error, member.size, member.sha256))
             if source_path.exists():
                 source_sha = sha256_file(source_path)
-                result = do_put("source", source_sha, source_path, request["fileName"], "application/zip")
+                result = do_put("source", source_sha, source_path, request["fileName"], ARCHIVE_MIME[kind])
                 source = {"sha256": source_sha, "stored": bool(result["stored"]), "storeNote": result["reason"]}
                 save_state(pending=None)
             else:
