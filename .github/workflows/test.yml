@@ -1,0 +1,23 @@
+name: Test
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node --test test/*.test.mjs
+  worker-image:
+    # Worker tests inside the production image (Debian bookworm libraries: libarchive, poppler, tesseract, LibreOffice).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f fine-zalo-files/Dockerfile -t fine-zalo-files:test .
+      - run: docker run --rm -v "$PWD/fine-zalo-files:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 fine-zalo-files:test python3 -m unittest -v
