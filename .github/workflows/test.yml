@@ -1,0 +1,26 @@
+name: Test
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node --test test/*.test.mjs
+  worker-image:
+    timeout-minutes: 30
+    # Worker tests inside the production image (Debian bookworm libraries: libarchive, poppler, tesseract, LibreOffice).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f fine-zalo-files/Dockerfile -t fine-zalo-files:test .
+      - name: Add test-only dependency (reportlab) on top of the production image
+        run: printf 'FROM fine-zalo-files:test\nUSER 0:0\nRUN apt-get update && apt-get install -y --no-install-recommends python3-reportlab && rm -rf /var/lib/apt/lists/*\nUSER 65534:65534\n' | docker build -t fine-zalo-files:test -
+      - run: docker run --rm -v "$PWD/fine-zalo-files:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 --entrypoint timeout fine-zalo-files:test -s ABRT 900 python3 -u -X faulthandler -m unittest -v

@@ -246,14 +246,14 @@ def xlsx(sheets, shared=()):
     """sheets: list of (name, state, rows) where rows are lists of (ref, type, value)."""
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
     entries = [("[Content_Types].xml", "<Types/>")]
-    book = "".join(f'<sheet name="{n}" sheetId="{i}" r:id="rId{i}"{f" state=\"{s}\"" if s else ""}/>' for i, (n, s, _) in enumerate(sheets, 1))
+    book = "".join(f'<sheet name="{n}" sheetId="{i}" r:id="rId{i}"' + (f' state="{s}"' if s else "") + '/>' for i, (n, s, _) in enumerate(sheets, 1))
     entries.append(("xl/workbook.xml", f"<workbook {ns}><sheets>{book}</sheets></workbook>"))
     rels = "".join(f'<Relationship Id="rId{i}" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(sheets) + 1))
     entries.append(("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>'))
     if shared:
         entries.append(("xl/sharedStrings.xml", f"<sst {ns}>" + "".join(f"<si><t>{t}</t></si>" for t in shared) + "</sst>"))
     for i, (_, _, rows) in enumerate(sheets, 1):
-        body = "".join("<row>" + "".join(f'<c r="{ref}"{f" t=\"{t}\"" if t else ""}><v>{v}</v></c>' for ref, t, v in row) + "</row>" for row in rows)
+        body = "".join("<row>" + "".join(f'<c r="{ref}"' + (f' t="{t}"' if t else "") + f'><v>{v}</v></c>' for ref, t, v in row) + "</row>" for row in rows)
         entries.append((f"xl/worksheets/sheet{i}.xml", f"<worksheet {ns}><sheetData>{body}</sheetData></worksheet>"))
     return archive(entries)
 
