@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bindNativeJob, installNativeJobs, nativeKey, receiveNativeAttachment } from './gateway-jobs.mjs';
+import { bindNativeJob, installNativeJobs, nativeKey, receiveNativeAttachment, resumeNativeJob } from './gateway-jobs.mjs';
 
 async function setup() {
   const stateDir = await mkdtemp(join(tmpdir(), 'fine-native-api-'));
@@ -84,4 +84,27 @@ describe('v1.13.0 long documents', () => {
       expect(processor.mock.calls.filter(c => c[1] === 'continue')).toHaveLength(2);
     } finally { await rm(stateDir, { recursive: true, force: true }); }
   }, 15000);
+});
+describe('v1.16.2 resume after FINE re-sends the same message', () => {
+  const key = 'b'.repeat(64);
+  it('continues a partial job from its saved progress and returns the result', async () => {
+    let state = 'partial';
+    const processor = vi.fn(async (_k, action) => {
+      if (action === 'continue') state = 'done';
+      return action === 'result' ? { ok: true, processingState: 'done', extractedText: 'xong' } : { ok: true, job: { state } };
+    });
+    const result = await resumeNativeJob(key, processor);
+    expect(result.extractedText).toBe('xong');
+    expect(processor.mock.calls.map(c => c[1])).toEqual(['status', 'continue', 'status', 'result']);
+    expect(processor.mock.calls.some(c => c[1] === 'upload')).toBe(false);
+  });
+  it('returns a finished job without continuing it', async () => {
+    const processor = vi.fn(async (_k, action) => action === 'result' ? { ok: true, extractedText: 'a' } : { ok: true, job: { state: 'done' } });
+    expect((await resumeNativeJob(key, processor)).extractedText).toBe('a');
+    expect(processor.mock.calls.map(c => c[1])).toEqual(['status', 'result']);
+  });
+  it('gives null when there is no job, or the job failed, so the caller keeps its old error', async () => {
+    expect(await resumeNativeJob(key, vi.fn(async () => { throw Object.assign(new Error('Không tìm thấy'), { status: 404 }); }))).toBeNull();
+    expect(await resumeNativeJob(key, vi.fn(async () => ({ ok: true, job: { state: 'failed' } })))).toBeNull();
+  });
 });
