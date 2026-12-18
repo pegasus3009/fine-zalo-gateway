@@ -15,6 +15,11 @@ Claude / MCP client ──HTTPS + token riêng từng kết nối──► /mcp/
 
 
 
+## v1.16.2: đọc tiếp tệp dài khi FineAI gửi lại
+
+- FineAI hết 200 giây chờ một tệp dài thì gửi lại đúng tin đó. Trước đây gateway thấy lượt cũ đã quá hạn là báo "Tác vụ file bị ngắt…", dù bộ đọc đã lưu tiến độ. Giờ gateway tìm tác vụ đọc cũ của cùng tệp: đã xong thì trả kết quả, đang dở thì đọc tiếp từ phần đã lưu (chờ tối đa 120 giây), không tải lại tệp. Không có tác vụ cũ hoặc tác vụ đã lỗi thì giữ thông báo cũ. Vì: 7 tệp lỗi "bị ngắt" từ 11 tới 17/12.
+- CI chạy cả bộ test vitest (`npm test`), trước đây bị bỏ sót.
+
 ## v1.16.1: giải nén RAR, 7z, TAR như ZIP
 
 - Lệnh "lưu"/"lưu và giải nén" với tệp `.rar` (RAR4, RAR5), `.7z`, `.tar`, `.tar.gz`/`.tgz` được giải thành từng tệp con như ZIP. Vì: thử thật ngày 14/12 với tệp RAR 96 MB chỉ cất bản gốc rồi báo "Đã lưu 0 tệp".

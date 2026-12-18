@@ -1,4 +1,4 @@
-import { receiveNativeAttachment } from './gateway-jobs.mjs';
+import { receiveNativeAttachment, resumeNativeJob } from './gateway-jobs.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, open, writeFile, readFile, rm, stat, readdir } from 'node:fs/promises';
@@ -42,6 +42,7 @@ export async function receiveZaloFile(event, file, { stateDir, onState = async (
   catch (error) {
     if (error.code !== 'EEXIST') throw new Error('Chưa khóa được file; không xử lý.');
     const until = Date.now() + 165000;
+    let stale = false;
     for (;;) {
       try {
         const saved = JSON.parse(await readFile(`${path}.result`, 'utf8'));
@@ -51,8 +52,16 @@ export async function receiveZaloFile(event, file, { stateDir, onState = async (
       let prior = null; try { prior = JSON.parse(await readFile(path, 'utf8')); } catch { /* claim exists before its first durable JSON write */ }
       if (prior?.delivered) return { duplicate: true, key };
       const age = Date.now() - (await stat(path)).mtimeMs;
-      if (age >= 165000 || Date.now() >= until) break;
+      if (age >= 165000) { stale = true; break; }
+      if (Date.now() >= until) break;
       await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    // v1.16.2: a stale claim after FINE's timeout may still have a native job with saved progress: continue it, never re-download.
+    const resumed = stale ? await resumeNativeJob(key).catch(() => null) : null;
+    if (resumed) {
+      const { ok: _resumedOk, ...attachment } = resumed;
+      await writeFile(`${path}.result`, JSON.stringify({ at: Date.now(), attachment }), { mode: 0o600 });
+      return { duplicate: false, key, attachment };
     }
     return { duplicate: true, key, attachment: { fileName: file.fileName, processingState: 'error', processingError: 'Tác vụ file bị ngắt hoặc kết quả tạm đã hết hạn; không tự chạy lại.' } };
   }

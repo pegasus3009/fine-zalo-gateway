@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -95,6 +96,43 @@ describe('local gateway file adapter', () => {
       await pruneZaloFileCache(dir, Date.now() + 3600001);
       await expect(readFile(join(dir, `${result.key}.json.result`))).rejects.toThrow();
       expect(JSON.parse(await readFile(join(dir, `${result.key}.json`), 'utf8')).state).toBe('done');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('v1.16.2: a stale claim re-sent by FINE continues the saved native job instead of failing, never re-downloading', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fine-files-test-'));
+    try {
+      const file = { fileName: 'dai.pdf', downloadUrl: 'https://file.zadn.vn/a' };
+      const key = createHash('sha256').update(JSON.stringify([event.owner, event.connectionId, event.msgId, file.fileName])).digest('hex');
+      const claim = join(dir, `${key}.json`);
+      await writeFile(claim, JSON.stringify({ state: 'processing' }));
+      const old = new Date(Date.now() - 300000); await utimes(claim, old, old);
+      let state = 'partial'; const routes = [];
+      vi.stubGlobal('fetch', async url => {
+        const route = String(url).split('/').pop(); routes.push(route);
+        if (route === 'continue') state = 'done';
+        if (route === 'result') return new Response(JSON.stringify({ ok: true, fileName: 'dai.pdf', processingState: 'done', extractedText: 'Đọc tiếp xong' }));
+        return new Response(JSON.stringify({ ok: true, job: { state } }));
+      });
+      const result = await receiveZaloFile(event, file, { stateDir: dir });
+      expect(result.attachment.extractedText).toBe('Đọc tiếp xong');
+      expect(routes).toEqual(['status', 'continue', 'status', 'result']);
+      expect(fixture.calls).toBe(0);
+      expect(JSON.parse(await readFile(`${claim}.result`, 'utf8')).attachment.extractedText).toBe('Đọc tiếp xong');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('v1.16.2: a stale claim with no native job keeps the old terminal error', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fine-files-test-'));
+    try {
+      const file = { fileName: 'mat.pdf', downloadUrl: 'https://file.zadn.vn/a' };
+      const key = createHash('sha256').update(JSON.stringify([event.owner, event.connectionId, event.msgId, file.fileName])).digest('hex');
+      const claim = join(dir, `${key}.json`);
+      await writeFile(claim, JSON.stringify({ state: 'processing' }));
+      const old = new Date(Date.now() - 300000); await utimes(claim, old, old);
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ ok: false, error: 'Không tìm thấy tác vụ tệp.' }), { status: 404 }));
+      const result = await receiveZaloFile(event, file, { stateDir: dir });
+      expect(result.duplicate).toBe(true);
+      expect(result.attachment.processingError).toContain('bị ngắt');
+      expect(fixture.calls).toBe(0);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });

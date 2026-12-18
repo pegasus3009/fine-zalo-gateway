@@ -51,6 +51,10 @@ export async function receiveNativeAttachment(stateDir, event, key, downloaded, 
     console.warn('native file job unavailable, using legacy reader', error?.status || '');
     return null;
   }
+  return pollNativeJob(key, processor);
+}
+/** Wait up to 120 s for a native job, continuing a paused one up to 3 times. */
+async function pollNativeJob(key, processor) {
   const until = Date.now() + 120000;
   let resumed = 0;
   while (Date.now() < until) {
@@ -62,6 +66,18 @@ export async function receiveNativeAttachment(stateDir, event, key, downloaded, 
     await new Promise(resolve => setTimeout(resolve, 1500));
   }
   throw fail('Đã lưu tiến độ; mở Tiến độ tệp để tiếp tục, không tải lại tệp.');
+}
+/**
+ * v1.16.2: FINE re-sends the same message after its 200 s timeout. If the earlier run left a native job
+ * (same key), pick it up from its saved progress instead of failing; null = no job to resume.
+ */
+export async function resumeNativeJob(key, processor = nativeProcessor) {
+  let state;
+  try { state = (await processor(key, 'status'))?.job?.state; } catch { return null; }
+  if (!state || ['failed', 'blocked'].includes(state)) return null;
+  if (state === 'done') return processor(key, 'result');
+  if (state === 'partial') await processor(key, 'continue').catch(() => {});
+  return pollNativeJob(key, processor);
 }
 // API router already checks the gateway secret. This layer additionally REQUIRES owner.
 export function installNativeJobs(api, { connFor, ownerOf, wrap, stateDir, processor = nativeProcessor }) {
