@@ -13,7 +13,8 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: node --test test/*.test.mjs
+      # node:test suite + the vitest suites (src/*.test.mjs, fine-zalo-files/*.test.mjs) that CI used to skip.
+      - run: npm test
   worker-image:
     timeout-minutes: 30
     # Worker tests inside the production image (Debian bookworm libraries: libarchive, poppler, tesseract, LibreOffice).
